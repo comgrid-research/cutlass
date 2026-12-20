@@ -96,7 +96,11 @@ struct EditorScreen: View {
                 } label: {
                     Group {
                         if onVideoReady != nil {
+                            #if SWIFT_PACKAGE
+                            HostedNavigationIcon(symbol: "chevron.left")
+                            #else
                             Image(systemName: "chevron.left")
+                            #endif
                         } else {
                             HugeIcon("home")
                         }

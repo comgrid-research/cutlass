@@ -7,7 +7,6 @@ import UIKit
 enum StayAwake {
     static let always = ProcessInfo.processInfo.arguments.contains("-cutlassStayAwake")
 }
-#endif
 
 @MainActor
 public struct CutlassProjectsEntry: View {
@@ -164,3 +163,4 @@ private enum CutlassEntryError: LocalizedError {
         }
     }
 }
+#endif

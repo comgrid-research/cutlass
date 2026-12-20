@@ -71,10 +71,13 @@ struct ProjectsScreen: View {
             TitleBar(title: onDismiss == nil ? "Projects" : "Clips") {
                 if let onDismiss {
                     Button(action: onDismiss) {
+                        #if SWIFT_PACKAGE
+                        HostedNavigationIcon(symbol: "xmark")
+                        #else
                         Image(systemName: "xmark")
                             .foregroundStyle(Palette.text)
                             .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
+                        #endif
                     }
                     .accessibilityLabel("Close")
                 }
@@ -448,8 +451,13 @@ struct TemplateCard: View {
 enum Palette {
     static let panel = Color(red: 0x1c / 255, green: 0x1c / 255, blue: 0x1c / 255)
     static let bar = Color(red: 0x26 / 255, green: 0x26 / 255, blue: 0x26 / 255)
+    #if SWIFT_PACKAGE
+    static let export = Color.accentColor
+    static let exportInk = Color.white
+    #else
     static let export = Color(red: 0x00 / 255, green: 0xc8 / 255, blue: 0xd7 / 255)
     static let exportInk = Color(red: 0x06 / 255, green: 0x22 / 255, blue: 0x26 / 255)
+    #endif
     static let text = Color(red: 0xf3 / 255, green: 0xf3 / 255, blue: 0xf3 / 255)
     static let muted = Color(red: 0xa3 / 255, green: 0xa3 / 255, blue: 0xa3 / 255)
     static let faint = Color(red: 0x73 / 255, green: 0x73 / 255, blue: 0x73 / 255)

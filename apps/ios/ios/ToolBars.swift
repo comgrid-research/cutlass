@@ -12,10 +12,15 @@ struct ToolBarView: View {
         HStack(spacing: 0) {
             if let back {
                 Button(action: back) {
+                    #if SWIFT_PACKAGE
+                    HostedNavigationIcon(symbol: "chevron.left")
+                        .frame(width: 44, height: 52)
+                    #else
                     HugeIcon("chevronLeft", size: 20)
                         .foregroundStyle(.white)
                         .frame(width: 40, height: 52)
                         .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 6))
+                    #endif
                 }
                 .accessibilityLabel("Back")
                 .padding(.leading, 8)
