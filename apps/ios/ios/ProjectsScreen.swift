@@ -29,7 +29,7 @@ struct AppScreen: View {
                     .id(project.path)
                     .transition(.opacity)
             } else {
-                ProjectsScreen { open = $0 }
+                ProjectsScreen(onOpen: { open = $0 })
                     .transition(.opacity)
             }
         }
@@ -48,6 +48,7 @@ struct AppScreen: View {
 /// first, as on the desktop. A tap opens the project.
 struct ProjectsScreen: View {
     let onOpen: (ProjectSummary) -> Void
+    var onDismiss: (() -> Void)? = nil
     @State private var projects: [ProjectSummary] = []
     @State private var failure: String?
     /// The project being renamed, and the name typed so far.
@@ -67,7 +68,17 @@ struct ProjectsScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TitleBar(title: "Projects")
+            TitleBar(title: onDismiss == nil ? "Projects" : "Clips") {
+                if let onDismiss {
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .foregroundStyle(Palette.text)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Close")
+                }
+            }
                 .overlay(alignment: .trailing) {
                     Button { showsAbout = true } label: {
                         HugeIcon("settings", size: 20)
@@ -111,7 +122,7 @@ struct ProjectsScreen: View {
                                 }
                             }
                         }
-                        Text("Projects")
+                        Text(onDismiss == nil ? "Projects" : "Clips")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Palette.text)
                     }

@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct EditorScreen: View {
     let name: String
     let home: () -> Void
+    let onVideoReady: ((URL) -> Void)?
     @State private var model: EditorModel
     /// The media browser is open for the main row.
     @State private var pickingMain = false
@@ -15,6 +16,7 @@ struct EditorScreen: View {
     /// The bar a tool on the selected clip's bar opened, such as Sound.
     @State private var clipBar: ToolBar?
     @State private var exporting = false
+    @State private var preparedVideo: URL?
     /// The media browser is open for overlays.
     @State private var pickingOverlay = false
     /// The Files picker for a sound is open.
@@ -34,7 +36,7 @@ struct EditorScreen: View {
     /// The Cover sheet is open.
     @State private var covering = false
     /// The preview's height while the user has dragged the timeline's
-    /// grip; nil for the usual 16:10 box.
+    /// grip; nil for the default preview box.
     @State private var previewHeight: CGFloat? = EditorScreen.keptPreviewHeight
     /// The preview's and the timeline's heights as laid out.
     @State private var previewShown: CGFloat = 0
@@ -66,9 +68,10 @@ struct EditorScreen: View {
         case text(String?)
     }
 
-    init(project: ProjectSummary, home: @escaping () -> Void) {
-        name = project.name
+    init(project: ProjectSummary, onVideoReady: ((URL) -> Void)? = nil, home: @escaping () -> Void) {
+        name = onVideoReady == nil ? project.name : "Clips"
         self.home = home
+        self.onVideoReady = onVideoReady
         _model = State(initialValue: EditorModel(project: project.path))
     }
 
@@ -91,12 +94,18 @@ struct EditorScreen: View {
                     model.pause()
                     home()
                 } label: {
-                    HugeIcon("home")
-                        .foregroundStyle(Palette.text)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    Group {
+                        if onVideoReady != nil {
+                            Image(systemName: "chevron.left")
+                        } else {
+                            HugeIcon("home")
+                        }
+                    }
+                    .foregroundStyle(Palette.text)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Home")
+                .accessibilityLabel(onVideoReady == nil ? "Home" : "Back")
             }
             .overlay(alignment: .trailing) { exportButton }
             preview
@@ -226,8 +235,13 @@ struct EditorScreen: View {
                 model.inBackground(false)
             }
         }
-        .sheet(isPresented: $exporting) {
-            ExportSheet(model: model, name: name)
+        .sheet(isPresented: $exporting, onDismiss: {
+            if let preparedVideo {
+                self.preparedVideo = nil
+                onVideoReady?(preparedVideo)
+            }
+        }) {
+            ExportSheet(model: model, name: name, onVideoReady: receiveVideo)
         }
         .sheet(isPresented: $covering) {
             CoverSheet(model: model) { covering = false }
@@ -237,13 +251,18 @@ struct EditorScreen: View {
         }
     }
 
+    private var receiveVideo: ((URL) -> Void)? {
+        guard onVideoReady != nil else { return nil }
+        return { preparedVideo = $0 }
+    }
+
     /// Export, top right as in the reference phone editor.
     private var exportButton: some View {
         Button {
             model.pause()
             exporting = true
         } label: {
-            Text("Export")
+            Text(onVideoReady == nil ? "Export" : "Next")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Palette.exportInk)
                 .padding(.horizontal, 12)
@@ -276,7 +295,10 @@ struct EditorScreen: View {
             WaitSpinner(busy: model.isOpening || model.isImporting)
         }
         .frame(maxWidth: .infinity)
-        .modifier(PreviewBox(height: previewHeight))
+        .modifier(PreviewBox(
+            height: previewHeight,
+            defaultAspectRatio: onVideoReady == nil ? 16.0 / 10.0 : 4.0 / 3.0
+        ))
         // A box larger than the preview stays inside it.
         .clipped()
         .onGeometryChange(for: CGSize.self, of: \.size) { size in
@@ -768,15 +790,16 @@ struct EditorScreen: View {
     }
 }
 
-/// The preview's box: the usual 16:10, or the height the grip set.
+/// The preview's box: the default aspect ratio, or the height the grip set.
 private struct PreviewBox: ViewModifier {
     let height: CGFloat?
+    let defaultAspectRatio: CGFloat
 
     func body(content: Content) -> some View {
         if let height {
             content.frame(height: height)
         } else {
-            content.aspectRatio(16 / 10, contentMode: .fit)
+            content.aspectRatio(defaultAspectRatio, contentMode: .fit)
         }
     }
 }

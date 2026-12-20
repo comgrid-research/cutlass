@@ -12,12 +12,14 @@ enum StayAwake {
 @MainActor
 public struct CutlassProjectsEntry: View {
     private let onDismiss: () -> Void
+    private let onVideoReady: (URL) -> Void
     @State private var project: ProjectSummary?
     @State private var failure: String?
     @State private var isReady = false
 
-    public init(onDismiss: @escaping () -> Void) {
+    public init(onDismiss: @escaping () -> Void, onVideoReady: @escaping (URL) -> Void) {
         self.onDismiss = onDismiss
+        self.onVideoReady = onVideoReady
     }
 
     public var body: some View {
@@ -33,11 +35,11 @@ public struct CutlassProjectsEntry: View {
             } else if !isReady {
                 ProgressView()
             } else if let project {
-                EditorScreen(project: project) {
+                EditorScreen(project: project, onVideoReady: onVideoReady) {
                     self.project = nil
                 }
             } else {
-                ProjectsScreen { project = $0 }
+                ProjectsScreen(onOpen: { project = $0 }, onDismiss: onDismiss)
             }
         }
         .task {
@@ -61,13 +63,19 @@ public struct CutlassProjectsEntry: View {
 public struct CutlassEditorEntry: View {
     private let initialImages: [UIImage]
     private let onDismiss: () -> Void
+    private let onVideoReady: (URL) -> Void
     @State private var project: ProjectSummary?
     @State private var failure: String?
     @State private var hasStarted = false
 
-    public init(initialImages: [UIImage], onDismiss: @escaping () -> Void) {
+    public init(
+        initialImages: [UIImage],
+        onDismiss: @escaping () -> Void,
+        onVideoReady: @escaping (URL) -> Void
+    ) {
         self.initialImages = initialImages
         self.onDismiss = onDismiss
+        self.onVideoReady = onVideoReady
     }
 
     public var body: some View {
@@ -81,7 +89,7 @@ public struct CutlassEditorEntry: View {
                     Button("Close", action: onDismiss)
                 }
             } else if let project {
-                EditorScreen(project: project, home: onDismiss)
+                EditorScreen(project: project, onVideoReady: onVideoReady, home: onDismiss)
             } else {
                 ProgressView()
             }

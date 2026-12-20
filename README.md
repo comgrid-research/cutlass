@@ -123,7 +123,9 @@ cargo nextest run --workspace
 ### Hosted iOS editor
 
 The local `CutlassEditor` Swift package exposes `CutlassProjectsEntry` and
-`CutlassEditorEntry` for a host app. The host must build and link the Rust
+`CutlassEditorEntry` for a host app. Their `onVideoReady` callback receives
+an exported temporary MP4; the host owns that file and must remove it
+when it is no longer needed. The host must build and link the Rust
 `cutlass-ffi-bindings` static library for its iOS target; run
 `apps/ios/build-rust.sh` to build the arm64 simulator and device libraries
 and regenerate the Swift bindings. The ShotsIn project runs its own Rust

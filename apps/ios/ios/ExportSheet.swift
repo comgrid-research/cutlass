@@ -2,12 +2,12 @@ import Photos
 import SwiftUI
 import os
 
-/// Export the whole cut as an MP4 and save it to Photos.
+/// Export the whole cut as an MP4 for Photos or the host app.
 ///
 /// Rust draws, encodes and writes the file; this sheet picks the size,
 /// shows the frames done, stops it on request, and hands the finished file
-/// to Photos or the share sheet. The file is written in the temporary
-/// folder and removed when the sheet closes.
+/// to Photos or the share sheet. Hosted exports pass ownership of the
+/// temporary file to the host; standalone exports are removed on close.
 ///
 /// A clip with Reduce noise or Enhance voice on must not go out playing
 /// its file uncleaned, and Rust refuses to write such a movie. So before
@@ -17,6 +17,7 @@ import os
 struct ExportSheet: View {
     let model: EditorModel
     let name: String
+    var onVideoReady: ((URL) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var side: UInt32 = 1080
     /// Frames a second; 0 keeps the project's own.
@@ -30,6 +31,8 @@ struct ExportSheet: View {
     @State private var cleaner: AIListener?
     /// The voice model's download question, while it is asked.
     @State private var question: String?
+    @State private var outputFile: URL?
+    @State private var startedHostedExport = false
 
     enum Phase: Equatable {
         case choosing
@@ -68,6 +71,12 @@ struct ExportSheet: View {
         .presentationDragIndicator(busy ? .hidden : .visible)
         .interactiveDismissDisabled(busy)
         .onDisappear { removeFile() }
+        .onAppear {
+            if onVideoReady != nil && !startedHostedExport {
+                startedHostedExport = true
+                start()
+            }
+        }
         .alert("Download the model?", isPresented: Binding(
             get: { question != nil },
             set: { if !$0 { declineModel() } }
@@ -88,7 +97,7 @@ struct ExportSheet: View {
 
     private var header: some View {
         ZStack {
-            Text("Export").font(.headline)
+            Text(onVideoReady == nil ? "Export" : "Preparing clip").font(.headline)
             if !busy {
                 HStack {
                     Spacer()
@@ -209,7 +218,13 @@ struct ExportSheet: View {
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Palette.muted)
-            wideButton("Try again") { phase = .choosing }
+            wideButton("Try again") {
+                if onVideoReady == nil {
+                    phase = .choosing
+                } else {
+                    start()
+                }
+            }
         }
         .padding(.top, 8)
     }
@@ -235,7 +250,11 @@ struct ExportSheet: View {
         // The sweep after an edit gives way: this one makes what is left.
         if model.ai?.tool == EditorModel.sweepTool { model.stopAI() }
         guard let editor = model.beginExport() else {
-            dismiss()
+            if onVideoReady == nil {
+                dismiss()
+            } else {
+                phase = .failed("The editor isn't ready to prepare this clip. Try again.")
+            }
             return
         }
         exporting = editor
@@ -261,7 +280,11 @@ struct ExportSheet: View {
         guard question != nil else { return }
         question = nil
         giveBack()
-        phase = .choosing
+        if onVideoReady == nil {
+            phase = .choosing
+        } else {
+            dismiss()
+        }
     }
 
     private func giveBack() {
@@ -302,7 +325,11 @@ struct ExportSheet: View {
             case let .failure(error):
                 giveBack()
                 if listener.stopped {
-                    phase = .choosing
+                    if onVideoReady == nil {
+                        phase = .choosing
+                    } else {
+                        dismiss()
+                    }
                 } else if case let EditorError.Failed(message) = error {
                     phase = .failed(message)
                 } else {
@@ -315,7 +342,10 @@ struct ExportSheet: View {
     /// Write the movie off the main thread, then save it to Photos.
     private func write() {
         guard let editor = exporting else { return }
-        let file = Self.file(named: name)
+        let file = onVideoReady == nil
+            ? Self.file(named: name)
+            : FileManager.default.temporaryDirectory.appending(path: "cutlass-clip-\(UUID().uuidString).mp4")
+        outputFile = file
         let options = ExportOptions(shortSide: side, frameRate: rate, quality: quality)
         phase = .writing(0)
         let listener = ExportListener { share in
@@ -338,12 +368,22 @@ struct ExportSheet: View {
             self.listener = nil
             switch written {
             case .success:
-                phase = .saving
-                let saved = await Self.saveToPhotos(file)
-                phase = .finished(file, saved: saved)
+                if let onVideoReady {
+                    outputFile = nil
+                    onVideoReady(file)
+                    dismiss()
+                } else {
+                    phase = .saving
+                    let saved = await Self.saveToPhotos(file)
+                    phase = .finished(file, saved: saved)
+                }
             case let .failure(error):
                 if listener.stopped {
-                    phase = .choosing
+                    if onVideoReady == nil {
+                        phase = .choosing
+                    } else {
+                        dismiss()
+                    }
                 } else if case let EditorError.Failed(message) = error {
                     phase = .failed(message)
                 } else {
@@ -354,7 +394,17 @@ struct ExportSheet: View {
     }
 
     private func removeFile() {
-        try? FileManager.default.removeItem(at: Self.folder)
+        if onVideoReady != nil {
+            guard let outputFile, FileManager.default.fileExists(atPath: outputFile.path) else { return }
+            do {
+                try FileManager.default.removeItem(at: outputFile)
+                self.outputFile = nil
+            } catch {
+                Self.log.error("couldn't remove temporary clip: \(error.localizedDescription, privacy: .public)")
+            }
+        } else {
+            try? FileManager.default.removeItem(at: Self.folder)
+        }
     }
 
     private static let log = Logger(subsystem: "cutlass", category: "export")
