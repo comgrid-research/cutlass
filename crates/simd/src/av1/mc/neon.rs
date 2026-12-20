@@ -6,15 +6,16 @@
 //! the taps back.
 
 use core::arch::aarch64::{
-    int8x16_t, int16x8_t, int32x4_t, uint8x16_t, vcombine_s16, vcombine_u16, vdotq_s32,
-    vdupq_n_s32, vdupq_n_u8, veorq_u8, vget_lane_u64, vget_low_s16, vget_low_u8,
-    vmlal_high_laneq_s16, vmlal_laneq_s16, vmlaq_laneq_s16, vmovl_high_u8, vmovl_u8,
-    vmulq_laneq_s16, vqmovn_u16, vqrshrun_n_s16, vqrshrun_n_s32, vqtbl1q_s8, vreinterpret_u64_u8,
-    vreinterpretq_s8_u8, vreinterpretq_s16_u16, vrshrn_n_s32, vrshrq_n_s16, vshrn_n_s32,
+    int8x16_t, int16x8_t, int32x4_t, uint8x16_t, vcombine_s16, vcombine_u16, vdupq_n_s32,
+    vdupq_n_u8, veorq_u8, vget_lane_u64, vget_low_s16, vget_low_u8, vmlal_high_laneq_s16,
+    vmlal_laneq_s16, vmlaq_laneq_s16, vmovl_high_u8, vmovl_u8, vmulq_laneq_s16, vqmovn_u16,
+    vqrshrun_n_s16, vqrshrun_n_s32, vqtbl1q_s8, vreinterpret_u64_u8, vreinterpretq_s8_u8,
+    vreinterpretq_s16_u16, vrshrn_n_s32, vrshrq_n_s16, vshrn_n_s32,
 };
 
 use super::Block;
 use crate::neon::{i16x8, i16x8_array, u8x8, u8x16};
+use crate::neon_dot::dot4;
 
 /// Where a block's prediction goes.
 pub(super) enum Out<'a> {
@@ -65,8 +66,8 @@ impl Horizontal<'_> {
             vqtbl1q_s8(s, self.idx[1]),
             vqtbl1q_s8(s, self.idx[2]),
         );
-        let first = vdotq_s32(vdotq_s32(self.bias, a, self.lo), b, self.hi);
-        let second = vdotq_s32(vdotq_s32(self.bias, b, self.lo), d, self.hi);
+        let first = dot4(dot4(self.bias, a, self.lo), b, self.hi);
+        let second = dot4(dot4(self.bias, b, self.lo), d, self.hi);
         Some(vcombine_s16(
             vshrn_n_s32::<3>(first),
             vshrn_n_s32::<3>(second),

@@ -38,6 +38,9 @@
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
 
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod neon_dot;
+
 pub mod av1;
 pub mod hevc;
 pub mod ml;

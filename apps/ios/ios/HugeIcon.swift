@@ -13,11 +13,19 @@ struct HugeIcon: View {
     }
 
     var body: some View {
-        Image(Self.asset(name))
+        #if SWIFT_PACKAGE
+        Image(Self.asset(name), bundle: .module)
             .renderingMode(.template)
             .resizable()
             .frame(width: size, height: size)
             .accessibilityHidden(true)
+        #else
+        Image(Self.asset(name), bundle: .main)
+            .renderingMode(.template)
+            .resizable()
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+        #endif
     }
 
     /// `textVideo` becomes `icon_text_video`, as in `cutlass_icons::asset_name`.

@@ -120,6 +120,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run --workspace
 ```
 
+### Hosted iOS editor
+
+The local `CutlassEditor` Swift package exposes `CutlassProjectsEntry` and
+`CutlassEditorEntry` for a host app. The host must build and link the Rust
+`cutlass-ffi-bindings` static library for its iOS target; run
+`apps/ios/build-rust.sh` to build the arm64 simulator and device libraries
+and regenerate the Swift bindings. The ShotsIn project runs its own Rust
+build phase for the selected target.
+
 ## Not here yet
 
 Cutlass is young. In the app, a feature that is drawn but not built is dimmed and marked **Later**, so you always know what works. The larger gaps today:

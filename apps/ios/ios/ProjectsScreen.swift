@@ -7,7 +7,11 @@ enum Places {
     static let root = URL.applicationSupportDirectory
         .appending(path: "Cutlass").path(percentEncoded: false)
     /// The app's read-only resources.
+    #if SWIFT_PACKAGE
+    static let bundle = Bundle.module.resourceURL?.path(percentEncoded: false) ?? root
+    #else
     static let bundle = Bundle.main.resourceURL?.path(percentEncoded: false) ?? root
+    #endif
     /// Where the system keeps the faces text can be set in.
     nonisolated static let fontFolders = ["/System/Library/Fonts"]
 }

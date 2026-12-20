@@ -192,8 +192,8 @@ fn tile8_scalar(a: &[[i8; A_BYTES]], b: &[[i8; B_BYTES]]) -> Tile8 {
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon {
     use core::arch::aarch64::{
-        float32x4_t, int8x16_t, int32x4_t, vaddq_s32, vdotq_laneq_s32, vdotq_s32, vdupq_n_f32,
-        vdupq_n_s32, vfmaq_laneq_f32, vreinterpretq_s8_s32,
+        float32x4_t, int8x16_t, int32x4_t, vaddq_s32, vdupq_n_f32, vdupq_n_s32, vfmaq_laneq_f32,
+        vreinterpretq_s8_s32,
     };
     #[cfg(not(target_feature = "aes"))]
     use core::arch::aarch64::{
@@ -207,6 +207,7 @@ mod neon {
     };
 
     use super::{A_BYTES, B_BYTES, GROUP, MR, NR, Row8, Tile, Tile8};
+    use crate::neon_dot::{dot4, dot4_lane};
 
     /// Four values as four lanes. Where the build has the AES extension, as
     /// every Apple target does, the vector is the array's bytes read as one
@@ -372,14 +373,14 @@ mod neon {
             let (lo, hi) = (i8x16(*lo), i8x16(*hi));
             let b = [i8x16(*b0), i8x16(*b1), i8x16(*b2)];
             for part in 0..3 {
-                acc[0][part] = vdotq_laneq_s32::<0>(acc[0][part], b[part], lo);
-                acc[1][part] = vdotq_laneq_s32::<1>(acc[1][part], b[part], lo);
-                acc[2][part] = vdotq_laneq_s32::<2>(acc[2][part], b[part], lo);
-                acc[3][part] = vdotq_laneq_s32::<3>(acc[3][part], b[part], lo);
-                acc[4][part] = vdotq_laneq_s32::<0>(acc[4][part], b[part], hi);
-                acc[5][part] = vdotq_laneq_s32::<1>(acc[5][part], b[part], hi);
-                acc[6][part] = vdotq_laneq_s32::<2>(acc[6][part], b[part], hi);
-                acc[7][part] = vdotq_laneq_s32::<3>(acc[7][part], b[part], hi);
+                acc[0][part] = dot4_lane::<0>(acc[0][part], b[part], lo);
+                acc[1][part] = dot4_lane::<1>(acc[1][part], b[part], lo);
+                acc[2][part] = dot4_lane::<2>(acc[2][part], b[part], lo);
+                acc[3][part] = dot4_lane::<3>(acc[3][part], b[part], lo);
+                acc[4][part] = dot4_lane::<0>(acc[4][part], b[part], hi);
+                acc[5][part] = dot4_lane::<1>(acc[5][part], b[part], hi);
+                acc[6][part] = dot4_lane::<2>(acc[6][part], b[part], hi);
+                acc[7][part] = dot4_lane::<3>(acc[7][part], b[part], hi);
             }
         }
         let mut tile = [[0i32; NR]; MR];
@@ -416,14 +417,14 @@ mod neon {
             let (a0, a1) = (spread(*a0), spread(*a1));
             let (b0, b1) = (parts(b0), parts(b1));
             for part in 0..3 {
-                even[part] = vdotq_s32(even[part], b0[part], a0);
-                odd[part] = vdotq_s32(odd[part], b1[part], a1);
+                even[part] = dot4(even[part], b0[part], a0);
+                odd[part] = dot4(odd[part], b1[part], a1);
             }
         }
         for (a, b) in a_rest.iter().zip(b_rest) {
             let (a, b) = (spread(*a), parts(b));
             for part in 0..3 {
-                even[part] = vdotq_s32(even[part], b[part], a);
+                even[part] = dot4(even[part], b[part], a);
             }
         }
         let mut row = [0i32; NR];
