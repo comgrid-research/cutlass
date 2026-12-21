@@ -6,8 +6,8 @@ import androidx.compose.ui.graphics.Color
 object Palette {
     val panel = Color(0xFF1C1C1C)
     val bar = Color(0xFF262626)
-    val export = Color(0xFF00C8D7)
-    val exportInk = Color(0xFF062226)
+    val export = if (BuildConfig.SHOTSIN_HOST) Color(0xFFFF3902) else Color(0xFF00C8D7)
+    val exportInk = if (BuildConfig.SHOTSIN_HOST) Color.White else Color(0xFF062226)
     val text = Color(0xFFF3F3F3)
     val muted = Color(0xFFA3A3A3)
 

@@ -161,7 +161,11 @@ enum class Pick { OVERLAY, SOUND, REPLACE, REPLACE_SOUND, EXTRACT_SOUND }
 /** The editor: preview on top, the transport, the timeline, then the tools. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
+fun EditorScreen(
+    project: ProjectSummary,
+    onVideoReady: (suspend (File) -> Unit)? = null,
+    home: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val model = remember(project.path) { EditorModel(project.path, scope) }
     // Where the playhead was, kept across Android ending the process in the
@@ -263,7 +267,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     ) {
         Column(Modifier.fillMaxSize()) {
             TitleBar(
-                title = project.name,
+                title = if (onVideoReady == null) project.name else "Clips",
                 background = Palette.editor,
                 leading = {
                     Box(
@@ -273,14 +277,14 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
                                 model.pause()
                                 home()
                             }
-                            .semantics { contentDescription = "Home" },
+                            .semantics { contentDescription = if (onVideoReady == null) "Home" else "Back" },
                         contentAlignment = Alignment.Center,
-                    ) { HugeIcon("home", tint = Palette.text) }
+                    ) { HugeIcon(if (onVideoReady == null) "home" else "chevron_left", tint = Palette.text) }
                 },
                 trailing = {
                     val enabled = model.hasClips && !model.isOpening
                     Text(
-                        "Export",
+                        if (onVideoReady == null) "Export" else "Next",
                         color = Palette.exportInk,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp,
@@ -383,7 +387,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
     }
     AIModelQuestion(model)
     if (exporting) {
-        ExportSheet(model = model, name = project.name, onDismiss = { exporting = false })
+        ExportSheet(model = model, name = project.name, onVideoReady = onVideoReady, onDismiss = { exporting = false })
     }
     if (fullScreen) {
         FullScreenPreview(model) { fullScreen = false }
@@ -394,7 +398,7 @@ fun EditorScreen(project: ProjectSummary, home: () -> Unit) {
 }
 
 /**
- * The preview. Given no `area`, it fits 16:10 into the width but never past
+ * The preview. Given no `area`, it fits the default aspect into the width but never past
  * this share of the screen's height; given one, as beside the timeline on a
  * phone held sideways, it fills it. The canvas inside keeps its own ratio
  * either way.
@@ -410,13 +414,14 @@ private fun Preview(
     editText: (String) -> Unit,
 ) {
     val tallest = (LocalConfiguration.current.screenHeightDp * 0.45f).dp
+    val defaultAspect = if (BuildConfig.SHOTSIN_HOST) 4f / 3f else 1.6f
     BoxWithConstraints(area ?: Modifier.fillMaxWidth()) {
-        val canvasFirst = area == null && model.canvasAspect < 1.6f ||
+        val canvasFirst = area == null && model.canvasAspect < defaultAspect ||
             area != null && model.canvasAspect < maxWidth / maxHeight
         Box(
             Modifier
                 .fillMaxWidth()
-                .then(if (area == null) Modifier.height(sizer?.height ?: minOf(maxWidth / 1.6f, tallest)) else Modifier.fillMaxHeight())
+                .then(if (area == null) Modifier.height(sizer?.height ?: minOf(maxWidth / defaultAspect, tallest)) else Modifier.fillMaxHeight())
                 .then(if (sizer != null) Modifier.measuredFor(sizer, preview = true) else Modifier)
                 // A box larger than the preview stays inside it.
                 .clipToBounds()

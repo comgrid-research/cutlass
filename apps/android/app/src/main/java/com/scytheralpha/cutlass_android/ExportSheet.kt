@@ -40,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,7 +91,12 @@ import uniffi.cutlass_ffi_bindings.exportSides
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
+fun ExportSheet(
+    model: EditorModel,
+    name: String,
+    onVideoReady: (suspend (File) -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
     // The activity's context, for the share chooser and the permission prompt.
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -188,9 +194,19 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
             }
             val error = written.exceptionOrNull()
             phase = if (error == null) {
-                phase = ExportSheetPhase.Saving
-                val saved = saveExportToMovies(context, file) { askStorage() }
-                ExportSheetPhase.Finished(file, saved)
+                if (onVideoReady != null) {
+                    try {
+                        onVideoReady(file)
+                        ExportSheetPhase.Choosing
+                    } catch (error: Exception) {
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                        ExportSheetPhase.Failed(error.message ?: error.toString())
+                    }
+                } else {
+                    phase = ExportSheetPhase.Saving
+                    val saved = saveExportToMovies(context, file) { askStorage() }
+                    ExportSheetPhase.Finished(file, saved)
+                }
             } else if (listener.stopped) {
                 ExportSheetPhase.Choosing
             } else {
@@ -259,13 +275,24 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
         removeExportFolder(folder)
         phase = ExportSheetPhase.Cleaning("Checking the sound", null)
         scope.launch {
-            val due = withContext(Dispatchers.Default) { runCatching { editor.voiceSweepDue(true) }.getOrDefault(0u) }
+            val result = withContext(Dispatchers.Default) { runCatching { editor.voiceSweepDue(true) } }
+            val error = result.exceptionOrNull()
+            if (error != null) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                giveBack(ExportSheetPhase.Failed(error.message ?: error.toString()))
+                return@launch
+            }
+            val due = result.getOrThrow()
             when {
                 due == 0u -> write(editor)
                 aiModelReady(Places.root, AiModelKind.VOICE) -> clean(download = false)
                 else -> question = aiModelQuestion(AiModelKind.VOICE)
             }
         }
+    }
+
+    LaunchedEffect(Unit) {
+        if (onVideoReady != null) start()
     }
 
     // Without the model the sounds cannot be made, and the movie does not
@@ -323,7 +350,7 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                ExportSheetHeader(busy = busy, close = close)
+                ExportSheetHeader(busy = busy, hosted = onVideoReady != null, close = close)
                 when (val now = phase) {
                     ExportSheetPhase.Choosing -> ExportSheetChoosing(
                         model,
@@ -335,6 +362,7 @@ fun ExportSheet(model: EditorModel, name: String, onDismiss: () -> Unit) {
                         chooseRate = { rate = it },
                         quality = quality,
                         chooseQuality = { quality = it },
+                        hosted = onVideoReady != null,
                         start = { start() },
                     )
                     is ExportSheetPhase.Cleaning -> ExportSheetCleaning(
@@ -402,9 +430,9 @@ private class ExportSheetRun {
 }
 
 @Composable
-private fun ExportSheetHeader(busy: Boolean, close: () -> Unit) {
+private fun ExportSheetHeader(busy: Boolean, hosted: Boolean, close: () -> Unit) {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Text("Export", color = Palette.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+        Text(if (hosted) "Preparing clip" else "Export", color = Palette.text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         if (!busy) {
             Box(
                 Modifier
@@ -432,6 +460,7 @@ private fun ExportSheetChoosing(
     chooseRate: (UInt) -> Unit,
     quality: ExportQuality,
     chooseQuality: (ExportQuality) -> Unit,
+    hosted: Boolean,
     start: () -> Unit,
 ) {
     Column(
@@ -457,8 +486,8 @@ private fun ExportSheetChoosing(
             )
         }
         MasteringRows(model)
-        Text("H.264 and AAC, saved to Movies", color = Palette.muted, fontSize = 13.sp)
-        ExportWideButton("Export", start)
+        Text(if (hosted) "H.264 and AAC, ready to post" else "H.264 and AAC, saved to Movies", color = Palette.muted, fontSize = 13.sp)
+        ExportWideButton(if (hosted) "Next" else "Export", start)
     }
 }
 

@@ -1,6 +1,7 @@
 package com.scytheralpha.cutlass_android
 
 import android.app.NotificationChannel
+import android.app.Activity
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -11,7 +12,6 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
 /**
@@ -37,7 +37,12 @@ class ExportService : Service() {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             else -> 0
         }
-        ServiceCompat.startForeground(this, NOTIFICATION, notification(this, share), type)
+        // ServiceCompat masks out the Android 15 mediaProcessing type.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION, notification(this, share), type)
+        } else {
+            startForeground(NOTIFICATION, notification(this, share))
+        }
         return START_NOT_STICKY
     }
 
@@ -55,10 +60,12 @@ class ExportService : Service() {
         @Volatile private var share = 0.0
         @Volatile private var title = ""
         @Volatile private var onStop: (() -> Unit)? = null
+        @Volatile private var activityClass: Class<out Activity>? = null
 
         /** Start holding the app up for an export of `name`. `stop` ends it early. */
         fun begin(context: Context, name: String, stop: () -> Unit) {
             title = name
+            activityClass = (context as? Activity)?.javaClass
             share = 0.0
             onStop = stop
             running = true
@@ -105,7 +112,9 @@ class ExportService : Service() {
                     PendingIntent.getActivity(
                         context,
                         0,
-                        Intent(context, MainActivity::class.java)
+                        (activityClass?.let { Intent(context, it) }
+                            ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
+                            ?: Intent())
                             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
                         PendingIntent.FLAG_IMMUTABLE,
                     ),

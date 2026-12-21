@@ -93,7 +93,7 @@ private val faint = Color(0xFF737373)
  * template and delete.
  */
 @Composable
-fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
+fun ProjectsScreen(onDismiss: (() -> Unit)? = null, onOpen: (ProjectSummary) -> Unit) {
     var projects by remember { mutableStateOf(emptyList<ProjectSummary>()) }
     var templates by remember { mutableStateOf(emptyList<TemplateSummary>()) }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -159,7 +159,16 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         TitleBar(
-            title = "Projects",
+            title = if (onDismiss == null) "Projects" else "Clips",
+            leading = {
+                if (onDismiss != null) {
+                    Box(
+                        Modifier.size(44.dp).clickable(onClick = onDismiss)
+                            .semantics { contentDescription = "Back" },
+                        contentAlignment = Alignment.Center,
+                    ) { HugeIcon("chevron_left", tint = Palette.text) }
+                }
+            },
             trailing = {
                 Box(
                     Modifier
@@ -192,7 +201,7 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            "New project",
+                            if (onDismiss == null) "New project" else "New clip",
                             color = Palette.exportInk,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 17.sp,
@@ -210,10 +219,10 @@ fun ProjectsScreen(onOpen: (ProjectSummary) -> Unit) {
                                 )
                             }
                         }
-                        SectionTitle("Projects")
+                        SectionTitle(if (onDismiss == null) "Projects" else "Clips")
                     }
                     if (projects.isEmpty()) {
-                        Text("No projects yet.", color = Palette.muted, fontSize = 15.sp)
+                        Text(if (onDismiss == null) "No projects yet." else "No clips yet.", color = Palette.muted, fontSize = 15.sp)
                     }
                 }
             }
