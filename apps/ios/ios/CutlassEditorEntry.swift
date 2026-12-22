@@ -19,14 +19,14 @@ public struct CutlassMediaSelection: Identifiable {
 @MainActor
 public struct CutlassMediaPickerEntry: View {
     private let onSelection: (CutlassMediaSelection) -> Void
-    private let onDrafts: () -> Void
+    private let onDrafts: (() -> Void)?
     private let onSelectionChange: ((CutlassMediaSelection?) -> Void)?
     @State private var systemPicker = false
     @State private var systemItems: [PhotosPickerItem] = []
 
     public init(
         onSelection: @escaping (CutlassMediaSelection) -> Void,
-        onDrafts: @escaping () -> Void,
+        onDrafts: (() -> Void)? = nil,
         onSelectionChange: ((CutlassMediaSelection?) -> Void)? = nil
     ) {
         self.onSelection = onSelection

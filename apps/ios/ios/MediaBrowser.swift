@@ -168,7 +168,7 @@ struct MediaBrowser: View {
                 if !picks.isEmpty && selectionChanged == nil { addBar }
             }
         }
-        .background(Color(white: 0.06))
+        .background(embedded ? Color.black : Color(white: 0.06))
         .animation(.easeOut(duration: 0.15), value: picks.isEmpty)
     }
 
