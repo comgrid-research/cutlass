@@ -1,11 +1,65 @@
 import Foundation
 import os
+import PhotosUI
 import SwiftUI
 import UIKit
 
 #if SWIFT_PACKAGE
 enum StayAwake {
     static let always = ProcessInfo.processInfo.arguments.contains("-cutlassStayAwake")
+}
+
+@MainActor
+public struct CutlassMediaSelection: Identifiable {
+    public let id = UUID()
+    let items: [PickedMedia]
+    public var count: Int { items.count }
+}
+
+@MainActor
+public struct CutlassMediaPickerEntry: View {
+    private let onSelection: (CutlassMediaSelection) -> Void
+    private let onDrafts: () -> Void
+    private let onSelectionChange: ((CutlassMediaSelection?) -> Void)?
+    @State private var systemPicker = false
+    @State private var systemItems: [PhotosPickerItem] = []
+
+    public init(
+        onSelection: @escaping (CutlassMediaSelection) -> Void,
+        onDrafts: @escaping () -> Void,
+        onSelectionChange: ((CutlassMediaSelection?) -> Void)? = nil
+    ) {
+        self.onSelection = onSelection
+        self.onDrafts = onDrafts
+        self.onSelectionChange = onSelectionChange
+    }
+
+    public var body: some View {
+        MediaBrowser(
+            add: { items in
+                guard !items.isEmpty else { return }
+                onSelection(CutlassMediaSelection(items: items))
+            },
+            close: {},
+            useSystemPicker: { systemPicker = true },
+            embedded: true,
+            openDrafts: onDrafts,
+            selectionChanged: onSelectionChange.map { change in
+                { items in change(items.isEmpty ? nil : CutlassMediaSelection(items: items)) }
+            }
+        )
+        .photosPicker(
+            isPresented: $systemPicker,
+            selection: $systemItems,
+            matching: .any(of: [.images, .videos]),
+            preferredItemEncoding: .current
+        )
+        .onChange(of: systemItems) { _, items in
+            guard !items.isEmpty else { return }
+            systemItems = []
+            onSelection(CutlassMediaSelection(items: items.map(PickedMedia.system)))
+        }
+    }
 }
 
 @MainActor
@@ -61,6 +115,7 @@ public struct CutlassProjectsEntry: View {
 @MainActor
 public struct CutlassEditorEntry: View {
     private let initialImages: [UIImage]
+    private let initialMedia: CutlassMediaSelection?
     private let onDismiss: () -> Void
     private let onVideoReady: (URL) -> Void
     @State private var project: ProjectSummary?
@@ -73,6 +128,18 @@ public struct CutlassEditorEntry: View {
         onVideoReady: @escaping (URL) -> Void
     ) {
         self.initialImages = initialImages
+        self.initialMedia = nil
+        self.onDismiss = onDismiss
+        self.onVideoReady = onVideoReady
+    }
+
+    public init(
+        initialMedia: CutlassMediaSelection,
+        onDismiss: @escaping () -> Void,
+        onVideoReady: @escaping (URL) -> Void
+    ) {
+        self.initialImages = []
+        self.initialMedia = initialMedia
         self.onDismiss = onDismiss
         self.onVideoReady = onVideoReady
     }
@@ -96,7 +163,70 @@ public struct CutlassEditorEntry: View {
         .task {
             guard !hasStarted else { return }
             hasStarted = true
-            await createProject()
+            if let initialMedia {
+                await createProject(from: initialMedia.items)
+            } else {
+                await createProject()
+            }
+        }
+    }
+
+    private func createProject(from items: [PickedMedia]) async {
+        var files: [(url: URL, libraryId: String?)] = []
+        defer {
+            for file in files {
+                do {
+                    try FileManager.default.removeItem(at: file.url.deletingLastPathComponent())
+                } catch {
+                    Logger(subsystem: "cutlass", category: "integration")
+                        .error("Couldn't remove temporary media: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
+
+        do {
+            for item in items {
+                try Task.checkCancellation()
+                let url = try await item.load()
+                files.append((url, item.libraryId))
+            }
+            try Task.checkCancellation()
+            let root = Places.root
+            let bundle = Places.bundle
+            let device = AIDevice.name
+            let loadedFiles = files
+            project = try await Task.detached(priority: .userInitiated) {
+                try start(root: root)
+                setAiDevice(device: device)
+                let path = try CutlassEditor.createProject(root: root)
+                do {
+                    let editor = try Editor.open(root: root, bundle: bundle, project: path)
+                    for file in loadedFiles {
+                        let source = file.url.path(percentEncoded: false)
+                        let material = try file.libraryId.map {
+                            try editor.importFromLibrary(path: source, libraryId: $0)
+                        } ?? editor.import(path: source)
+                        _ = try editor.append(materialId: material)
+                    }
+                    try editor.save()
+                    guard let summary = listProjects(root: root).first(where: { $0.path == path }) else {
+                        throw CutlassEntryError.projectNotListed
+                    }
+                    return summary
+                } catch {
+                    do {
+                        try deleteProject(root: root, project: path)
+                    } catch {
+                        Logger(subsystem: "cutlass", category: "integration")
+                            .error("Couldn't remove failed project: \(error.localizedDescription, privacy: .public)")
+                    }
+                    throw error
+                }
+            }.value
+        } catch {
+            if !(error is CancellationError) {
+                failure = error.localizedDescription
+            }
         }
     }
 
@@ -140,6 +270,7 @@ public struct CutlassEditorEntry: View {
                     let material = try editor.import(path: file.path(percentEncoded: false))
                     _ = try editor.append(materialId: material)
                 }
+                try editor.save()
 
                 guard let summary = listProjects(root: root).first(where: { $0.path == path }) else {
                     throw CutlassEntryError.projectNotListed

@@ -23,6 +23,9 @@ struct MediaBrowser: View {
     let close: () -> Void
     /// Access was refused: close, and pick with the system picker instead.
     let useSystemPicker: () -> Void
+    let embedded: Bool
+    let openDrafts: (() -> Void)?
+    let selectionChanged: (([PickedMedia]) -> Void)?
 
     @State private var library: MediaLibrary
     @State private var pick: LibraryPick
@@ -48,7 +51,9 @@ struct MediaBrowser: View {
         most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
         inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
         add: @escaping ([PickedMedia]) -> Void, close: @escaping () -> Void,
-        useSystemPicker: @escaping () -> Void
+        useSystemPicker: @escaping () -> Void,
+        embedded: Bool = false, openDrafts: (() -> Void)? = nil,
+        selectionChanged: (([PickedMedia]) -> Void)? = nil
     ) {
         self.most = most
         self.kinds = kinds
@@ -57,6 +62,9 @@ struct MediaBrowser: View {
         self.add = add
         self.close = close
         self.useSystemPicker = useSystemPicker
+        self.embedded = embedded
+        self.openDrafts = openDrafts
+        self.selectionChanged = selectionChanged
         _library = State(initialValue: MediaLibrary(kinds: kinds))
         _pick = State(initialValue: LibraryPick(most: most))
     }
@@ -85,6 +93,8 @@ struct MediaBrowser: View {
                 .id(previewing.localIdentifier)
             }
         }
+        .onAppear { selectionChanged?(selectedMedia) }
+        .onChange(of: picks) { _, _ in selectionChanged?(selectedMedia) }
         .coordinateSpace(.named(Self.space))
         .overlay(alignment: .bottom) {
             if let notice {
@@ -94,7 +104,7 @@ struct MediaBrowser: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(Palette.bar, in: Capsule())
-                    .padding(.bottom, picks.isEmpty || previewing != nil ? 24 : 84)
+                    .padding(.bottom, picks.isEmpty || previewing != nil || selectionChanged != nil ? 24 : 84)
                     .transition(.opacity)
             }
         }
@@ -135,7 +145,18 @@ struct MediaBrowser: View {
             header
             switch library.access {
             case .notAsked: askFirst
-            case .none: Color.clear.onAppear(perform: useSystemPicker)
+            case .none:
+                if embedded {
+                    VStack(spacing: 16) {
+                        Text("Photo library access is unavailable.")
+                            .foregroundStyle(Palette.muted)
+                        Button("Choose photos and videos", action: useSystemPicker)
+                            .foregroundStyle(Palette.accent)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    Color.clear.onAppear(perform: useSystemPicker)
+                }
             case .all, .some:
                 if kinds.tabs.count > 1 { tabs }
                 if library.access == .some { someBanner }
@@ -144,7 +165,7 @@ struct MediaBrowser: View {
                 } else {
                     grid
                 }
-                if !picks.isEmpty { addBar }
+                if !picks.isEmpty && selectionChanged == nil { addBar }
             }
         }
         .background(Color(white: 0.06))
@@ -167,7 +188,7 @@ struct MediaBrowser: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Albums")
-                } else {
+                } else if !embedded {
                     Button(action: close) {
                         HugeIcon("close")
                             .foregroundStyle(Palette.text)
@@ -175,8 +196,15 @@ struct MediaBrowser: View {
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Close")
+                } else {
+                    Color.clear.frame(width: 44, height: 44)
                 }
                 Spacer()
+                if let openDrafts {
+                    Button("Drafts", action: openDrafts)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Palette.text)
+                }
                 Button { importingFiles = true } label: {
                     HugeIcon("folder")
                         .foregroundStyle(Palette.text)
@@ -398,7 +426,7 @@ struct MediaBrowser: View {
                 .foregroundStyle(Palette.muted)
             Spacer()
             Button {
-                add(library.assets(picks).map { .library($0, parts[$0.localIdentifier]) })
+                add(selectedMedia)
             } label: {
                 Text(most == 1 ? "Add" : "Add (\(picks.count))")
                     .font(.headline)
@@ -412,6 +440,10 @@ struct MediaBrowser: View {
         .padding(.vertical, 10)
         .background(Palette.panel)
         .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private var selectedMedia: [PickedMedia] {
+        library.assets(picks).map { .library($0, parts[$0.localIdentifier]) }
     }
 
     private func tap(_ id: String) {
