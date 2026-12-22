@@ -108,7 +108,12 @@ fun ExportSheet(
     // Frames a second; 0 keeps the project's own.
     var rate by remember { mutableStateOf(0u) }
     var quality by remember { mutableStateOf(ExportQuality.RECOMMENDED) }
-    var phase by remember { mutableStateOf<ExportSheetPhase>(ExportSheetPhase.Choosing) }
+    var phase by remember {
+        mutableStateOf<ExportSheetPhase>(
+            if (onVideoReady == null) ExportSheetPhase.Choosing
+            else ExportSheetPhase.Cleaning("Checking the sound", null),
+        )
+    }
     // The voice model's download question, while it is asked.
     var question by remember { mutableStateOf<String?>(null) }
     val busy = phase is ExportSheetPhase.Cleaning || phase is ExportSheetPhase.Writing ||
@@ -208,6 +213,7 @@ fun ExportSheet(
                     ExportSheetPhase.Finished(file, saved)
                 }
             } else if (listener.stopped) {
+                if (onVideoReady != null) onDismiss()
                 ExportSheetPhase.Choosing
             } else {
                 ExportSheetPhase.Failed(error.message ?: error.toString())
@@ -256,7 +262,10 @@ fun ExportSheet(
             when {
                 error == null && download -> clean(download = false)
                 error == null -> write(editor)
-                cleaner.stopped -> giveBack(ExportSheetPhase.Choosing)
+                cleaner.stopped -> {
+                    giveBack(ExportSheetPhase.Choosing)
+                    if (onVideoReady != null) onDismiss()
+                }
                 else -> giveBack(ExportSheetPhase.Failed(error.rustError.message ?: error.toString()))
             }
         }
@@ -268,7 +277,7 @@ fun ExportSheet(
         if (model.ai?.tool == AI_SWEEP) model.stopAI()
         val editor = model.beginExport()
         if (editor == null) {
-            close()
+            if (onVideoReady == null) close() else onDismiss()
             return
         }
         exportRun.editor = editor
@@ -301,6 +310,7 @@ fun ExportSheet(
         val decline = {
             question = null
             giveBack(ExportSheetPhase.Choosing)
+            if (onVideoReady != null) onDismiss()
         }
         AlertDialog(
             onDismissRequest = decline,
@@ -352,19 +362,24 @@ fun ExportSheet(
             ) {
                 ExportSheetHeader(busy = busy, hosted = onVideoReady != null, close = close)
                 when (val now = phase) {
-                    ExportSheetPhase.Choosing -> ExportSheetChoosing(
-                        model,
-                        sides = sides,
-                        side = side,
-                        chooseSide = { side = it },
-                        rates = rates,
-                        rate = rate,
-                        chooseRate = { rate = it },
-                        quality = quality,
-                        chooseQuality = { quality = it },
-                        hosted = onVideoReady != null,
-                        start = { start() },
-                    )
+                    ExportSheetPhase.Choosing -> {
+                        if (onVideoReady == null) {
+                            ExportSheetChoosing(
+                                model,
+                                sides = sides,
+                                side = side,
+                                chooseSide = { side = it },
+                                rates = rates,
+                                rate = rate,
+                                chooseRate = { rate = it },
+                                quality = quality,
+                                chooseQuality = { quality = it },
+                                start = { start() },
+                            )
+                        } else {
+                            ExportSheetCleaning(step = "Preparing clip", share = null, stop = null)
+                        }
+                    }
                     is ExportSheetPhase.Cleaning -> ExportSheetCleaning(
                         step = now.step,
                         share = now.share,
@@ -386,7 +401,7 @@ fun ExportSheet(
                     )
                     is ExportSheetPhase.Failed -> ExportSheetFailed(
                         message = now.message,
-                        retry = { phase = ExportSheetPhase.Choosing },
+                        retry = { if (onVideoReady == null) phase = ExportSheetPhase.Choosing else start() },
                     )
                 }
             }
@@ -460,7 +475,6 @@ private fun ExportSheetChoosing(
     chooseRate: (UInt) -> Unit,
     quality: ExportQuality,
     chooseQuality: (ExportQuality) -> Unit,
-    hosted: Boolean,
     start: () -> Unit,
 ) {
     Column(
@@ -486,8 +500,8 @@ private fun ExportSheetChoosing(
             )
         }
         MasteringRows(model)
-        Text(if (hosted) "H.264 and AAC, ready to post" else "H.264 and AAC, saved to Movies", color = Palette.muted, fontSize = 13.sp)
-        ExportWideButton(if (hosted) "Next" else "Export", start)
+        Text("H.264 and AAC, saved to Movies", color = Palette.muted, fontSize = 13.sp)
+        ExportWideButton("Export", start)
     }
 }
 

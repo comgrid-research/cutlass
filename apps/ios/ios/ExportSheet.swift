@@ -23,7 +23,7 @@ struct ExportSheet: View {
     /// Frames a second; 0 keeps the project's own.
     @State private var rate: UInt32 = 0
     @State private var quality: ExportQuality = .recommended
-    @State private var phase: Phase = .choosing
+    @State private var phase: Phase
     @State private var listener: ExportListener?
     /// The editor while this sheet holds it for an export.
     @State private var exporting: Editor?
@@ -48,6 +48,13 @@ struct ExportSheet: View {
 
     private static let sides = exportSides()
     private static let rates = exportRates()
+
+    init(model: EditorModel, name: String, onVideoReady: ((URL) -> Void)? = nil) {
+        self.model = model
+        self.name = name
+        self.onVideoReady = onVideoReady
+        _phase = State(initialValue: onVideoReady == nil ? .choosing : .cleaning("Checking the sound", nil))
+    }
 
     var body: some View {
         VStack(spacing: 20) {
