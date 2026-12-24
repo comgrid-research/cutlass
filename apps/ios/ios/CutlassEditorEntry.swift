@@ -66,13 +66,15 @@ public struct CutlassMediaPickerEntry: View {
 public struct CutlassProjectsEntry: View {
     private let onDismiss: () -> Void
     private let onVideoReady: (URL) -> Void
+    private let maxDurationUs: Int64?
     @State private var project: ProjectSummary?
     @State private var failure: String?
     @State private var isReady = false
 
-    public init(onDismiss: @escaping () -> Void, onVideoReady: @escaping (URL) -> Void) {
+    public init(maxDurationUs: Int64? = nil, onDismiss: @escaping () -> Void, onVideoReady: @escaping (URL) -> Void) {
         self.onDismiss = onDismiss
         self.onVideoReady = onVideoReady
+        self.maxDurationUs = maxDurationUs
     }
 
     public var body: some View {
@@ -88,7 +90,7 @@ public struct CutlassProjectsEntry: View {
             } else if !isReady {
                 ProgressView()
             } else if let project {
-                EditorScreen(project: project, onVideoReady: onVideoReady) {
+                EditorScreen(project: project, onVideoReady: onVideoReady, maxDurationUs: maxDurationUs) {
                     self.project = nil
                 }
             } else {
@@ -120,12 +122,14 @@ public struct CutlassEditorEntry: View {
     private let initialMedia: CutlassMediaSelection?
     private let onDismiss: () -> Void
     private let onVideoReady: (URL) -> Void
+    private let maxDurationUs: Int64?
     @State private var project: ProjectSummary?
     @State private var failure: String?
     @State private var hasStarted = false
 
     public init(
         initialImages: [UIImage],
+        maxDurationUs: Int64? = nil,
         onDismiss: @escaping () -> Void,
         onVideoReady: @escaping (URL) -> Void
     ) {
@@ -133,10 +137,12 @@ public struct CutlassEditorEntry: View {
         self.initialMedia = nil
         self.onDismiss = onDismiss
         self.onVideoReady = onVideoReady
+        self.maxDurationUs = maxDurationUs
     }
 
     public init(
         initialMedia: CutlassMediaSelection,
+        maxDurationUs: Int64? = nil,
         onDismiss: @escaping () -> Void,
         onVideoReady: @escaping (URL) -> Void
     ) {
@@ -144,6 +150,7 @@ public struct CutlassEditorEntry: View {
         self.initialMedia = initialMedia
         self.onDismiss = onDismiss
         self.onVideoReady = onVideoReady
+        self.maxDurationUs = maxDurationUs
     }
 
     public var body: some View {
@@ -157,7 +164,7 @@ public struct CutlassEditorEntry: View {
                     Button("Close", action: onDismiss)
                 }
             } else if let project {
-                EditorScreen(project: project, onVideoReady: onVideoReady, home: onDismiss)
+                EditorScreen(project: project, onVideoReady: onVideoReady, maxDurationUs: maxDurationUs, home: onDismiss)
             } else {
                 ProgressView()
             }

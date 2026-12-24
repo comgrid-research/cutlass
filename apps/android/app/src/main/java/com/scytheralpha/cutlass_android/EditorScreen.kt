@@ -164,6 +164,7 @@ enum class Pick { OVERLAY, SOUND, REPLACE, REPLACE_SOUND, EXTRACT_SOUND }
 fun EditorScreen(
     project: ProjectSummary,
     onVideoReady: (suspend (File) -> Unit)? = null,
+    maxDurationUs: Long? = null,
     home: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -294,8 +295,12 @@ fun EditorScreen(
                             .height(30.dp)
                             .background(Palette.button, CircleShape)
                             .clickable(role = Role.Button, enabled = enabled) {
-                                model.pause()
-                                exporting = true
+                                if (maxDurationUs != null && model.durationUs > maxDurationUs) {
+                                    model.say("Trim your clip to ${maxDurationUs / 1_000_000} seconds or less before continuing")
+                                } else {
+                                    model.pause()
+                                    exporting = true
+                                }
                             }
                             .wrapContentHeight()
                             .padding(horizontal = 12.dp),

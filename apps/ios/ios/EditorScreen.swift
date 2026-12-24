@@ -7,6 +7,7 @@ struct EditorScreen: View {
     let name: String
     let home: () -> Void
     let onVideoReady: ((URL) -> Void)?
+    let maxDurationUs: Int64?
     @State private var model: EditorModel
     /// The media browser is open for the main row.
     @State private var pickingMain = false
@@ -86,7 +87,8 @@ struct EditorScreen: View {
 
     init(
         project: ProjectSummary, bringing: [PickedMedia] = [], tool: QuickTool? = nil,
-        places: [PlacePick] = [], onVideoReady: ((URL) -> Void)? = nil, home: @escaping () -> Void
+        places: [PlacePick] = [], onVideoReady: ((URL) -> Void)? = nil,
+        maxDurationUs: Int64? = nil, home: @escaping () -> Void
     ) {
         name = onVideoReady == nil ? project.name : "Clips"
         _starting = State(initialValue: tool)
@@ -95,6 +97,7 @@ struct EditorScreen: View {
         _showsResult = State(initialValue: project.asTemplate || !places.isEmpty)
         self.home = home
         self.onVideoReady = onVideoReady
+        self.maxDurationUs = maxDurationUs
         _model = State(initialValue: EditorModel(project: project.path))
     }
 
@@ -371,6 +374,10 @@ struct EditorScreen: View {
     private var exportButton: some View {
         let ready = model.hasClips && !model.isOpening
         return Button {
+            if let maxDurationUs, model.durationUs > maxDurationUs {
+                model.say("Trim your clip to \(maxDurationUs / 1_000_000) seconds or less before continuing")
+                return
+            }
             model.pause()
             exporting = true
         } label: {
