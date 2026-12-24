@@ -29,6 +29,7 @@ mod error;
 mod export;
 mod gpu;
 mod grade;
+mod home;
 mod host;
 mod keys;
 mod layer;
@@ -55,6 +56,9 @@ mod stable;
 mod stage;
 mod strip;
 mod template;
+mod template_make;
+mod template_pick;
+mod template_result;
 mod text;
 mod text_catalog;
 mod tile;
@@ -78,8 +82,9 @@ pub use animate::{
 pub use blend::{PhoneBlend, blend_modes};
 pub use cache::ResourceCache;
 pub use canvas::{
-    BACKGROUND_BLURS, BACKGROUND_COLORS, PhoneBackground, PhoneRatio, phone_background,
-    phone_ratios,
+    BACKGROUND_BLURS, BACKGROUND_COLORS, BackgroundDesign, PhoneBackground, PhoneRatio,
+    background_design_poster, background_designs, create_project_in, new_project_ratios,
+    phone_background, phone_ratios,
 };
 pub use card::project_card;
 pub use chroma::PhoneChroma;
@@ -117,7 +122,7 @@ pub use cutlass_logger::InitError as LogError;
 pub use cutlass_model::Reframe;
 pub use cutlass_model::{CleanVoice, FillChannel, Normalize, VoiceChange};
 pub use cutlass_model::{EffectTarget, TrackType};
-pub use cutlass_model::{PatternChange, SlotTakes};
+pub use cutlass_model::{PatternChange, SlotTakes, TemplateRules};
 pub use cutlass_picks::bench::{Bench as PickBench, profile_auto, time_pick_model};
 pub use cutlass_picks::select::SelectModel;
 pub use cutlass_playback::AudioHost;
@@ -127,9 +132,9 @@ pub use cutlass_session::{Arrange, Micros, SegmentId, TrackId};
 pub use cutlass_speech::model::Speech;
 pub use cutlass_storage::Home;
 pub use cutlass_store::{
-    ListedProject, ListedTemplate, create_project, delete_project, delete_template,
-    duplicate_project, list_projects, list_templates, rename_project, save_as_template,
-    use_template,
+    ListedProject, ListedTemplate, TemplateSave, create_project, delete_project, delete_template,
+    duplicate_project, list_projects, list_templates, listed_template, rename_project,
+    save_as_template, use_template,
 };
 pub use cutlass_vision::{Compute, Part};
 pub use effect::{
@@ -145,6 +150,7 @@ pub use grade::{
     CURVE_SAMPLES, PhoneCurve, PhoneGrade, PhoneWheel, curve_shape, grade_add_point,
     grade_curve_points, grade_move_point, grade_remove_point, hsl_colors,
 };
+pub use home::{Glow, edited_label, project_glow};
 pub use host::Commands;
 pub use keys::{PhoneGraph, PhoneKeys, graphs};
 pub use layer::{
@@ -190,6 +196,11 @@ pub use stable::PhoneSteadying;
 pub use stage::PhoneStage;
 pub use strip::{PhoneFilm, PhoneTick, PhoneTile, PhoneWave, Strip};
 pub use template::PhoneTemplateMark;
+pub use template_make::{MakeClip, MakeSound, MakeText, PhoneTemplateMaking};
+pub use template_pick::{PickItem, PickPlace, PlaceTap, TemplatePick, place_length};
+pub use template_result::{
+    PhoneTemplateMusic, PhoneTemplateResult, PhoneTemplateWords, ResultClip, ResultTrim,
+};
 pub use text::{
     NEW_TEXT_LENGTH, PhoneFont, PhoneFontAxis, PhonePattern, PhoneText, PhoneTextStyle,
     TEXT_COLORS, TEXT_STYLE_RANGES, TextStyleChange, TextStyleRanges,
@@ -317,6 +328,22 @@ impl PhoneHost {
     /// Open a project folder that is already on disk.
     pub fn open(project: &Path, bundle: &Path, cache: &Path, limit: u64) -> Result<Self, FfiError> {
         Self::from_project(Project::open(project)?, bundle, cache, limit)
+    }
+
+    /// Open the template at `template` to play it before it is used. Its
+    /// folder is not written, and a save is refused.
+    pub fn look_at_template(
+        template: &Path,
+        bundle: &Path,
+        cache: &Path,
+        limit: u64,
+    ) -> Result<Self, FfiError> {
+        if listed_template(template).is_none() {
+            return Err(FfiError::Refused {
+                reason: "this folder holds no template this version can read".to_owned(),
+            });
+        }
+        Self::from_project(Project::look_at(template)?, bundle, cache, limit)
     }
 
     fn from_project(
@@ -760,7 +787,7 @@ impl PhoneHost {
     }
 
     /// Fill the canvas around the main pictures, as one undo step. A blur
-    /// needs a picture on the main lane.
+    /// or a drawn background needs a picture on the main lane.
     pub fn set_background(&mut self, background: &PhoneBackground) -> Result<(), FfiError> {
         if *background == self.background() {
             return Ok(());
@@ -769,7 +796,11 @@ impl PhoneHost {
         let requests =
             canvas::background_requests(self.draft(), background, &taken).ok_or_else(|| {
                 FfiError::Refused {
-                    reason: "add a clip to blur behind".to_owned(),
+                    reason: match background {
+                        PhoneBackground::Pattern(_) => "add a clip to put a background behind",
+                        _ => "add a clip to blur behind",
+                    }
+                    .to_owned(),
                 }
             })?;
         self.apply(self.revision(), &requests)?;
@@ -996,7 +1027,9 @@ impl PhoneHost {
         let session = self.commands.session();
         let root = self.project.root();
         if self.player.is_playing() {
-            self.preview.playing_frame(session, root, &self.faces, time)
+            let picture = self.preview.playing_frame(session, root, &self.faces, time);
+            self.preview.preroll(session, root, time);
+            picture
         } else {
             self.preview.frame(session, root, &self.faces, time)
         }
@@ -1009,9 +1042,15 @@ impl PhoneHost {
         let time = self.shown_time(time);
         let session = self.commands.session();
         let root = self.project.root();
-        let patient = !self.player.is_playing() && !self.moving;
-        self.preview
-            .present(session, root, &self.faces, time, patient)
+        let playing = self.player.is_playing();
+        let patient = !playing && !self.moving;
+        let size = self
+            .preview
+            .present(session, root, &self.faces, time, patient);
+        if playing {
+            self.preview.preroll(session, root, time);
+        }
+        size
     }
 
     /// Show the live picture on `screen` from now on, in place of any view
@@ -3031,6 +3070,59 @@ mod tests {
     }
 
     #[test]
+    fn a_drawn_background_goes_behind_every_main_picture_and_draws() {
+        use crate::{PhoneBackground, background_design_poster, background_designs};
+
+        let designs = background_designs();
+        assert!(designs.len() > 40);
+        let name = designs[0].name.clone();
+        let tile = background_design_poster(&name, 8, 6).unwrap();
+        assert_eq!(tile.len(), 8 * 6 * 4);
+        assert!(background_design_poster("no such design", 8, 6).is_none());
+
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let pattern = PhoneBackground::Pattern(name.clone());
+        assert!(host.set_background(&pattern).is_err());
+        for _ in 0..2 {
+            let id = host
+                .import_probed(&fixture("pattern.png"), still(1_000_000))
+                .unwrap();
+            host.append(&id).unwrap();
+        }
+        assert!(
+            host.set_background(&PhoneBackground::Pattern("no such design".to_owned()))
+                .is_err()
+        );
+        host.set_background(&pattern).unwrap();
+        assert_eq!(host.background(), pattern);
+        let canvases = &host.draft().materials.canvases;
+        assert_eq!(canvases.len(), 2);
+        assert!(canvases.iter().all(|canvas| {
+            canvas.kind == "canvas_pattern"
+                && canvas
+                    .pattern
+                    .as_ref()
+                    .is_some_and(|stored| stored.name == name)
+        }));
+
+        host.set_background(&PhoneBackground::Blur(0.05)).unwrap();
+        assert_eq!(host.background(), PhoneBackground::Blur(0.05));
+        assert!(
+            host.draft()
+                .materials
+                .canvases
+                .iter()
+                .all(|canvas| canvas.pattern.is_none())
+        );
+        host.undo().unwrap();
+        assert_eq!(host.background(), pattern);
+        host.set_background(&PhoneBackground::None).unwrap();
+        assert!(host.draft().materials.canvases.is_empty());
+    }
+
+    #[test]
     fn a_blur_goes_behind_every_main_picture_and_a_color_takes_its_place() {
         use crate::PhoneBackground;
 
@@ -4697,6 +4789,52 @@ mod tests {
         assert_eq!(error.to_string(), "the media is not in the library");
         assert_eq!(host.draft(), &before);
         assert_eq!(host.revision(), 0);
+    }
+
+    /// Play opened each clip on the frame that first drew it, so the
+    /// picture froze where every transition began.
+    #[test]
+    fn play_opens_the_next_clip_a_second_before_it_is_drawn() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static OPENS: AtomicU32 = AtomicU32::new(0);
+        fn open(
+            path: &Path,
+        ) -> Result<Box<dyn cutlass_container::Demux>, cutlass_container::OpenError> {
+            OPENS.fetch_add(1, Ordering::SeqCst);
+            let source = |error: std::io::Error| cutlass_container::OpenError::Source {
+                message: error.to_string(),
+            };
+            let file = fs::File::open(path).map_err(source)?;
+            let len = file.metadata().map_err(source)?.len();
+            Ok(Box::new(cutlass_still::StillDemux::open(
+                cutlass_container::Input::random(file, len, cutlass_still::still_limits()),
+            )?))
+        }
+        let temp = Temp::new();
+        let roots = Roots::new(&temp);
+        let mut host = roots.create();
+        let mut readers = cutlass_eval::ReaderFactory::new();
+        readers.register_container(cutlass_still::probe, open);
+        *readers.decoders_mut() = crate::codecs::decoders();
+        host.preview = crate::preview::Preview::with_readers(readers);
+        let id = host
+            .import_probed(&fixture("pattern.png"), still(3_000_000))
+            .unwrap();
+        host.append(&id).unwrap();
+        host.append(&id).unwrap();
+
+        // The next clip starts at 3 s. Only the first is open while play is
+        // more than a second away.
+        host.frame(Micros(1_000_000)).unwrap();
+        host.play().unwrap();
+        host.frame(Micros(1_100_000)).unwrap();
+        let first = OPENS.load(Ordering::SeqCst);
+        assert!(first > 0);
+        host.frame(Micros(1_900_000)).unwrap();
+        assert_eq!(OPENS.load(Ordering::SeqCst), first);
+        host.frame(Micros(2_100_000)).unwrap();
+        assert!(OPENS.load(Ordering::SeqCst) > first, "opened ahead of 3 s");
     }
 
     #[test]

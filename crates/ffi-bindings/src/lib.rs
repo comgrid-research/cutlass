@@ -27,6 +27,7 @@ mod compound;
 mod cover;
 mod effect;
 mod grade;
+mod home;
 mod library_pick;
 mod mastering;
 mod picks;
@@ -40,7 +41,11 @@ mod speed;
 mod stable;
 mod sticker_sets;
 mod template;
+mod template_make;
+mod template_pick;
+mod template_result;
 mod text_catalog;
+mod theme;
 mod undo;
 mod voice;
 
@@ -860,6 +865,44 @@ pub enum Background {
     Color { color: String },
     /// Every main picture over a blurred copy of itself.
     Blur { blur: f64 },
+    /// Every main picture over the drawn background `name`, one of
+    /// [`background_designs`].
+    Pattern { name: String },
+}
+
+/// A drawn background the picker offers.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct BackgroundDesign {
+    /// What [`Background::Pattern`] takes, and the tile's label.
+    pub name: String,
+    /// The picker section it sits in.
+    pub group: String,
+}
+
+/// Every drawn background, in picker order.
+#[uniffi::export]
+#[must_use]
+pub fn background_designs() -> Vec<BackgroundDesign> {
+    cutlass_ffi::background_designs()
+        .into_iter()
+        .map(|design| BackgroundDesign {
+            name: design.name,
+            group: design.group,
+        })
+        .collect()
+}
+
+/// The drawn background `name`, `width` by `height`, for its picker tile.
+/// `None` for a name the app does not ship.
+#[uniffi::export]
+#[must_use]
+pub fn background_design_poster(name: String, width: u32, height: u32) -> Option<Frame> {
+    let (width, height) = (width.clamp(1, 512), height.clamp(1, 512));
+    Some(Frame {
+        width,
+        height,
+        rgba: cutlass_ffi::background_design_poster(&name, width, height)?,
+    })
 }
 
 impl From<cutlass_ffi::PhoneBackground> for Background {
@@ -868,6 +911,7 @@ impl From<cutlass_ffi::PhoneBackground> for Background {
             cutlass_ffi::PhoneBackground::None => Self::None,
             cutlass_ffi::PhoneBackground::Color(color) => Self::Color { color },
             cutlass_ffi::PhoneBackground::Blur(blur) => Self::Blur { blur },
+            cutlass_ffi::PhoneBackground::Pattern(name) => Self::Pattern { name },
         }
     }
 }
@@ -878,6 +922,7 @@ impl From<Background> for cutlass_ffi::PhoneBackground {
             Background::None => Self::None,
             Background::Color { color } => Self::Color(color),
             Background::Blur { blur } => Self::Blur(blur),
+            Background::Pattern { name } => Self::Pattern(name),
         }
     }
 }
@@ -1852,6 +1897,11 @@ pub struct ProjectSummary {
     pub name: String,
     pub duration_us: i64,
     pub modified_ms: i64,
+    /// The canvas in pixels, for the shape of the card's picture.
+    pub width: i32,
+    pub height: i32,
+    /// It opens as the template it was made from, not on the timeline.
+    pub as_template: bool,
 }
 
 /// Lay out the Cutlass folder under `root` and open the process log in it.
@@ -1993,6 +2043,9 @@ pub fn list_projects(root: String) -> Vec<ProjectSummary> {
                 .map_or(0, |since| {
                     i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
                 }),
+            width: project.width,
+            height: project.height,
+            as_template: project.as_template,
         })
         .collect()
 }
@@ -2007,6 +2060,27 @@ pub fn list_projects(root: String) -> Vec<ProjectSummary> {
 pub fn project_card(project: String, font_folders: Vec<String>) -> Option<String> {
     let folders: Vec<PathBuf> = font_folders.into_iter().map(Into::into).collect();
     cutlass_ffi::project_card(Path::new(&project), &folders).map(|file| file.display().to_string())
+}
+
+/// The ratios a new project can start in: the ones the editor offers,
+/// Original first, none chosen.
+#[uniffi::export]
+#[must_use]
+pub fn new_project_ratios() -> Vec<CanvasRatio> {
+    cutlass_ffi::new_project_ratios()
+        .into_iter()
+        .map(canvas_ratio)
+        .collect()
+}
+
+/// [`create_project`] with the canvas in `ratio`, one of
+/// [`new_project_ratios`].
+#[uniffi::export]
+pub fn create_project_in(root: String, ratio: String) -> Result<String, EditorError> {
+    let home = open_home(&root)?;
+    cutlass_ffi::create_project_in(&home.projects(), &ratio)
+        .map(|path| path.display().to_string())
+        .map_err(EditorError::from)
 }
 
 /// Write a new empty project in the Cutlass folder at `root`, named like the
@@ -2060,8 +2134,14 @@ pub struct TemplateSummary {
     pub name: String,
     pub category: String,
     pub duration_us: i64,
-    /// How many photos or videos it takes.
+    /// How many photos or videos it takes, linked ones counted once.
     pub slots: u32,
+    /// How many clips it takes, as the clip picker shows them.
+    pub clips: u32,
+    /// How many of its texts can be changed.
+    pub texts: u32,
+    /// Whether its music can be swapped.
+    pub music: bool,
     pub width: i32,
     pub height: i32,
     pub modified_ms: i64,
@@ -2083,6 +2163,9 @@ pub fn list_templates(root: String) -> Vec<TemplateSummary> {
             category: template.category,
             duration_us: template.duration.0,
             slots: u32::try_from(template.slots).unwrap_or(u32::MAX),
+            clips: u32::try_from(template.clips).unwrap_or(u32::MAX),
+            texts: u32::try_from(template.summary.texts).unwrap_or(u32::MAX),
+            music: template.summary.music,
             width: template.width,
             height: template.height,
             modified_ms: millis(template.modified),
@@ -2259,49 +2342,29 @@ impl Editor {
         let home = open_home(&root)?;
         let project = PathBuf::from(project);
         project_in(&home, &project)?;
-        let cache = home.cache();
-        let looks = home.text_presets_file();
-        let effect_presets = home.effect_presets();
-        let speech_home = home.clone();
-        let (jobs, inbox) = mpsc::channel::<Job>();
-        let (opened, answer) = mpsc::sync_channel(1);
-        let host = std::thread::Builder::new()
-            .name("cutlass-editor".to_owned())
-            .spawn(move || {
-                cutlass_ffi::serve_the_interface();
-                let bundle = PathBuf::from(bundle);
-                let host = if project.join("draft_info.json").is_file() {
-                    PhoneHost::open(&project, &bundle, &cache, 0)
-                } else {
-                    PhoneHost::create(&project, "draft", &bundle, &cache, 0)
-                };
-                let mut host = match host {
-                    Ok(mut host) => {
-                        host.open_audio(device_audio());
-                        host.keep_looks_file(looks);
-                        host.keep_effects_folder(effect_presets);
-                        let _ = opened.send(Ok(()));
-                        host
-                    }
-                    Err(error) => {
-                        let _ = opened.send(Err(EditorError::from(error)));
-                        return;
-                    }
-                };
-                // The loop ends when the editor is dropped.
-                while let Ok(job) = inbox.recv() {
-                    job(&mut host);
-                }
-            })
-            .map_err(|error| EditorError::Failed {
-                message: error.to_string(),
-            })?;
-        answer.recv().map_err(|_| closed())??;
-        Ok(Arc::new(Self {
-            jobs: Some(jobs),
-            host: Some(host),
-            home: speech_home,
-        }))
+        Self::start(home, bundle, move |bundle, cache| {
+            if project.join("draft_info.json").is_file() {
+                PhoneHost::open(&project, bundle, cache, 0)
+            } else {
+                PhoneHost::create(&project, "draft", bundle, cache, 0)
+            }
+        })
+    }
+
+    /// Open template `template` in the Cutlass folder at `root` to play it
+    /// before it is used. Its folder is never written: a save is refused.
+    #[uniffi::constructor]
+    pub fn look_at_template(
+        root: String,
+        bundle: String,
+        template: String,
+    ) -> Result<Arc<Self>, EditorError> {
+        let home = open_home(&root)?;
+        let template = PathBuf::from(template);
+        inside(&home.templates(), &template, "template")?;
+        Self::start(home, bundle, move |bundle, cache| {
+            PhoneHost::look_at_template(&template, bundle, cache, 0)
+        })
     }
 
     /// Hear clip `clip_id` with the speech model and language the
@@ -3795,6 +3858,55 @@ impl Editor {
 }
 
 impl Editor {
+    /// Start the thread a project lives on, with the host `open` answers
+    /// given the bundle and the cache.
+    fn start(
+        home: Home,
+        bundle: String,
+        open: impl FnOnce(&Path, &Path) -> Result<PhoneHost, FfiError> + Send + 'static,
+    ) -> Result<Arc<Self>, EditorError> {
+        let cache = home.cache();
+        let looks = home.text_presets_file();
+        let effect_presets = home.effect_presets();
+        let speech_home = home.clone();
+        let (jobs, inbox) = mpsc::channel::<Job>();
+        let (opened, answer) = mpsc::sync_channel(1);
+        let host = std::thread::Builder::new()
+            .name("cutlass-editor".to_owned())
+            .spawn(move || {
+                cutlass_ffi::serve_the_interface();
+                let bundle = PathBuf::from(bundle);
+                let mut host = match open(&bundle, &cache) {
+                    Ok(mut host) => {
+                        host.open_audio(device_audio());
+                        host.keep_looks_file(looks);
+                        host.keep_effects_folder(effect_presets);
+                        let _ = opened.send(Ok(()));
+                        host
+                    }
+                    Err(error) => {
+                        let _ = opened.send(Err(EditorError::from(error)));
+                        return;
+                    }
+                };
+                // The loop ends when the editor is dropped.
+                while let Ok(job) = inbox.recv() {
+                    job(&mut host);
+                }
+            })
+            .map_err(|error| EditorError::Failed {
+                message: error.to_string(),
+            })?;
+        answer.recv().map_err(|_| closed())??;
+        Ok(Arc::new(Self {
+            jobs: Some(jobs),
+            host: Some(host),
+            home: speech_home,
+        }))
+    }
+}
+
+impl Editor {
     /// Run an edit on the host's thread and turn its failure into a message.
     fn edit(
         &self,
@@ -3928,16 +4040,17 @@ fn cuts_of(host: &PhoneHost) -> Vec<Cut> {
 }
 
 fn ratios_of(host: &PhoneHost) -> Vec<CanvasRatio> {
-    host.ratios()
-        .into_iter()
-        .map(|ratio| CanvasRatio {
-            ratio: ratio.ratio,
-            label: ratio.label,
-            width: ratio.width,
-            height: ratio.height,
-            chosen: ratio.chosen,
-        })
-        .collect()
+    host.ratios().into_iter().map(canvas_ratio).collect()
+}
+
+fn canvas_ratio(ratio: cutlass_ffi::PhoneRatio) -> CanvasRatio {
+    CanvasRatio {
+        ratio: ratio.ratio,
+        label: ratio.label,
+        width: ratio.width,
+        height: ratio.height,
+        chosen: ratio.chosen,
+    }
 }
 
 fn lane_kind(kind: cutlass_ffi::TrackType) -> LaneKind {
@@ -4561,6 +4674,36 @@ mod tests {
     }
 
     #[test]
+    fn a_project_starts_in_each_ratio_the_editor_offers() {
+        let temp = Temp::new();
+        let root = temp.root();
+        let offered = super::new_project_ratios();
+        assert_eq!(offered[0].ratio, "original");
+        assert!(offered.iter().all(|ratio| !ratio.chosen));
+        for ratio in &offered {
+            let made = super::create_project_in(root.clone(), ratio.ratio.clone()).unwrap();
+            let editor = Editor::open(root.clone(), temp.bundle(), made).unwrap();
+            let shown = editor.ratios().unwrap();
+            let names = |ratios: &[super::CanvasRatio]| {
+                ratios
+                    .iter()
+                    .map(|ratio| (ratio.ratio.clone(), ratio.label.clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(names(&shown), names(&offered));
+            let chosen: Vec<_> = shown.iter().filter(|ratio| ratio.chosen).collect();
+            assert_eq!(chosen.len(), 1);
+            assert_eq!(
+                (&chosen[0].ratio, chosen[0].width, chosen[0].height),
+                (&ratio.ratio, ratio.width, ratio.height)
+            );
+        }
+        let count = list_projects(root.clone()).len();
+        assert!(super::create_project_in(root.clone(), "7:3".to_owned()).is_err());
+        assert_eq!(list_projects(root).len(), count);
+    }
+
+    #[test]
     fn a_project_is_renamed_copied_and_deleted_only_inside_the_root() {
         let temp = Temp::new();
         let root = temp.root();
@@ -4624,6 +4767,10 @@ mod tests {
             );
             assert!(
                 delete_template(root.clone(), outside.clone()).is_err(),
+                "{outside}"
+            );
+            assert!(
+                Editor::look_at_template(root.clone(), root.clone(), outside.clone()).is_err(),
                 "{outside}"
             );
         }

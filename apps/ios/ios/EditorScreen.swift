@@ -33,6 +33,12 @@ struct EditorScreen: View {
     @State private var pickingExtract = false
     /// The preview fills the screen.
     @State private var fullScreen = false
+    /// The project is being made into a template, or will be once the
+    /// export sheet is gone.
+    @State private var templating = false
+    @State private var templatingNext = false
+    /// A template was saved, to say so once its screen is gone.
+    @State private var templated = false
     /// The Cover sheet is open.
     @State private var covering = false
     /// The preview's height while the user has dragged the timeline's
@@ -68,8 +74,25 @@ struct EditorScreen: View {
         case text(String?)
     }
 
-    init(project: ProjectSummary, onVideoReady: ((URL) -> Void)? = nil, home: @escaping () -> Void) {
+    /// Clips picked at home, waiting for the project to open.
+    @State private var bringing: [PickedMedia]
+    /// The tool tapped on the Tools tab, waiting for its clip or its words.
+    @State private var starting: QuickTool?
+    /// Clips picked for the template's places, waiting for the project to open.
+    @State private var places: [PlacePick]
+    /// A project made from a template opens on its result, until the
+    /// timeline is opened from there.
+    @State private var showsResult: Bool
+
+    init(
+        project: ProjectSummary, bringing: [PickedMedia] = [], tool: QuickTool? = nil,
+        places: [PlacePick] = [], onVideoReady: ((URL) -> Void)? = nil, home: @escaping () -> Void
+    ) {
         name = onVideoReady == nil ? project.name : "Clips"
+        _starting = State(initialValue: tool)
+        _bringing = State(initialValue: bringing)
+        _places = State(initialValue: places)
+        _showsResult = State(initialValue: project.asTemplate || !places.isEmpty)
         self.home = home
         self.onVideoReady = onVideoReady
         _model = State(initialValue: EditorModel(project: project.path))
@@ -77,6 +100,28 @@ struct EditorScreen: View {
 
     var body: some View {
         editor
+            .onChange(of: model.isOpening, initial: true) { _, opening in
+                guard !opening else { return }
+                if starting?.kind == .textToSpeech {
+                    model.say("Type the words to say, then tap the check")
+                    panel = .text(nil)
+                }
+                if !places.isEmpty {
+                    let picks = places
+                    places = []
+                    model.fillTemplate(picks) { _ in }
+                }
+                guard !bringing.isEmpty else { return }
+                let items = bringing
+                bringing = []
+                // A new cut starts at its beginning with nothing selected.
+                importEach(items, inPlace: .main, then: {
+                    model.selectedClip = nil
+                    startTool()
+                }) {
+                    model.importFile(at: $0, libraryId: $1)
+                }
+            }
             .task { if PicksBench.steps != nil { await PicksBench.run(model) } }
         #if DEBUG
             .task {
@@ -87,58 +132,69 @@ struct EditorScreen: View {
         #endif
     }
 
-    private var editor: some View {
-        VStack(spacing: 0) {
-            TitleBar(title: name, background: Color(white: 0.06)) {
-                Button {
-                    model.pause()
-                    home()
-                } label: {
-                    Group {
-                        if onVideoReady != nil {
-                            #if SWIFT_PACKAGE
-                            HostedNavigationIcon(symbol: "chevron.left")
-                            #else
-                            Image(systemName: "chevron.left")
-                            #endif
-                        } else {
-                            HugeIcon("home")
-                        }
-                    }
-                    .foregroundStyle(Palette.text)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel(onVideoReady == nil ? "Home" : "Back")
-            }
-            .overlay(alignment: .trailing) { exportButton }
-            preview
-            transport
-            CompoundStrip(model: model)
-            grip
-            TimelineStrip(
-                model: model, addMedia: { pickingMain = true }, openCut: { _ in panel = .transitions },
-                openCover: {
-                    model.pause()
-                    covering = true
-                },
-                addAudio: {
-                    model.selectedClip = nil
-                    openBar = .audio
-                },
-                addText: {
-                    model.selectedClip = nil
-                    panel = .text(nil)
-                })
-                .frame(maxHeight: .infinity)
-                .background(Color(white: 0.09))
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { timelineShown = $0 }
-            bottom
+    /// Open the tool picked on the Tools tab on the clip just brought in. A
+    /// clip that did not come in has said why already.
+    private func startTool() {
+        guard let tool = starting else { return }
+        starting = nil
+        guard let clip = model.lanes.first(where: \.main)?.clips.first else { return }
+        model.selectedClip = clip.id
+        if tool.kind == .captions {
+            model.autoCaptions()
+        } else {
+            use(ToolItem(kind: tool.kind, label: tool.name, ready: true, opens: nil))
         }
-        .animation(.easeOut(duration: 0.2), value: panel)
-        .animation(.easeOut(duration: 0.15), value: model.selectedClip == nil)
-        .animation(.easeOut(duration: 0.15), value: openBar)
-        .animation(.easeOut(duration: 0.15), value: clipBar)
+    }
+
+    /// The words are in: go on to the voice when that is what they are for.
+    private func closeText() {
+        let says = starting?.kind == .textToSpeech
+        starting = nil
+        panel = says && model.selectedClip != nil ? .textToSpeech : nil
+    }
+
+    /// The system's bar over the editor: Home, the project's name, Export.
+    private var editor: some View {
+        NavigationStack {
+            workspace
+                .navigationTitle(name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            model.pause()
+                            home()
+                        } label: {
+                            if onVideoReady != nil {
+                                #if SWIFT_PACKAGE
+                                HostedNavigationIcon(symbol: "chevron.left")
+                                #else
+                                Image(systemName: "chevron.left")
+                                #endif
+                            } else {
+                                HugeIcon("home")
+                            }
+                        }
+                        .tint(.white)
+                        .accessibilityLabel(onVideoReady == nil ? "Home" : "Back")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) { exportButton }
+                }
+        }
+    }
+
+    private var workspace: some View {
+        Group {
+            if showsResult {
+                TemplateResultScreen(model: model) {
+                    model.pause()
+                    model.edit { try $0.setOnTimeline() }
+                    showsResult = false
+                }
+            } else {
+                timeline
+            }
+        }
         .background(Color(white: 0.06))
         .overlay(alignment: .top) {
             VStack(spacing: 0) {
@@ -244,8 +300,27 @@ struct EditorScreen: View {
                 self.preparedVideo = nil
                 onVideoReady?(preparedVideo)
             }
+            templating = templatingNext
+            templatingNext = false
         }) {
-            ExportSheet(model: model, name: name, onVideoReady: receiveVideo)
+            // A template is made of the whole project, not of a compound
+            // clip opened in it, nor of another template just used.
+            let whole = model.compoundDepth == 0 && !showsResult && onVideoReady == nil
+            ExportSheet(model: model, name: name, onVideoReady: receiveVideo, makeTemplate: !whole ? nil : {
+                templatingNext = true
+                exporting = false
+            })
+        }
+        .fullScreenCover(isPresented: $templating, onDismiss: {
+            if templated { model.say("Saved to Templates") }
+            templated = false
+        }) {
+            TemplateMakeScreen(model: model, name: name) {
+                templating = false
+            } saved: {
+                templated = true
+                templating = false
+            }
         }
         .sheet(isPresented: $covering) {
             CoverSheet(model: model) { covering = false }
@@ -260,22 +335,53 @@ struct EditorScreen: View {
         return { preparedVideo = $0 }
     }
 
+    /// The preview, the timeline and its tools.
+    private var timeline: some View {
+        VStack(spacing: 0) {
+            preview
+            transport
+            CompoundStrip(model: model)
+            grip
+            TimelineStrip(
+                model: model, addMedia: { pickingMain = true }, openCut: { _ in panel = .transitions },
+                openCover: {
+                    model.pause()
+                    covering = true
+                },
+                addAudio: {
+                    model.selectedClip = nil
+                    openBar = .audio
+                },
+                addText: {
+                    model.selectedClip = nil
+                    panel = .text(nil)
+                })
+                .frame(maxHeight: .infinity)
+                .background(Color(white: 0.09))
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { timelineShown = $0 }
+            bottom
+        }
+        .animation(.easeOut(duration: 0.2), value: panel)
+        .animation(.easeOut(duration: 0.15), value: model.selectedClip == nil)
+        .animation(.easeOut(duration: 0.15), value: openBar)
+        .animation(.easeOut(duration: 0.15), value: clipBar)
+    }
+
     /// Export, top right as in the reference phone editor.
     private var exportButton: some View {
-        Button {
+        let ready = model.hasClips && !model.isOpening
+        return Button {
             model.pause()
             exporting = true
         } label: {
             Text(onVideoReady == nil ? "Export" : "Next")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Palette.exportInk)
-                .padding(.horizontal, 12)
-                .frame(height: 30)
-                .background(Palette.export, in: Capsule())
-                .opacity(model.hasClips ? 1 : 0.4)
+                .fontWeight(.semibold)
+                .foregroundStyle(ready ? Palette.buttonInk : Palette.muted)
         }
-        .disabled(!model.hasClips || model.isOpening)
-        .padding(.trailing, 12)
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .tint(Palette.button)
+        .disabled(!ready)
     }
 
     private var preview: some View {
@@ -561,7 +667,7 @@ struct EditorScreen: View {
             TransitionsPanel(model: model) { self.panel = nil }
                 .transition(.move(edge: .bottom))
         } else if case let .text(clip) = panel {
-            TextPanel(model: model, clip: clip) { self.panel = nil }
+            TextPanel(model: model, clip: clip, close: closeText)
                 .id(clip ?? "new")
                 .transition(.move(edge: .bottom))
         } else if let panel, let clip = model.selection {
@@ -766,6 +872,7 @@ struct EditorScreen: View {
     /// placed there, with no copy.
     private func importEach(
         _ items: [PickedMedia], inPlace: EditorModel.Placement? = nil,
+        then done: @escaping () -> Void = {},
         use: @escaping (URL, String?) -> Void
     ) {
         guard !items.isEmpty else { return }
@@ -789,7 +896,10 @@ struct EditorScreen: View {
                     model.show(error)
                 }
             }
-            model.afterSent { model.endImport() }
+            model.afterSent {
+                model.endImport()
+                done()
+            }
         }
     }
 }
@@ -811,7 +921,7 @@ private struct PreviewBox: ViewModifier {
 /// A spinner shown once a wait that is still `busy` has lasted 0.3 s: a
 /// project opens in about 0.1 s, and a spinner shown for that long only
 /// flashes.
-private struct WaitSpinner: View {
+struct WaitSpinner: View {
     let busy: Bool
     @State private var waited = false
 

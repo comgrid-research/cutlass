@@ -13,6 +13,7 @@
   <a href="https://github.com/1mrnewton/cutlass/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/1mrnewton/cutlass?style=flat-square&label=release"></a>
   <a href="https://github.com/1mrnewton/cutlass/actions/workflows/ci.yml"><img alt="Build status" src="https://img.shields.io/github/actions/workflow/status/1mrnewton/cutlass/ci.yml?branch=main&style=flat-square&label=build"></a>
   <a href="#license"><img alt="License: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%7C%20Apache--2.0-blue?style=flat-square"></a>
+  <a href="https://cutlass.sh/discord"><img alt="Chat on Discord" src="https://img.shields.io/badge/chat-Discord-5865F2?style=flat-square&logo=discord&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -32,6 +33,17 @@ Cutlass is a timeline video editor. Bring in footage, sound and pictures, cut th
 It is free. There is no account, no watermark and no upload. Your footage stays on your disk, and the tools that use machine learning run on your own device.
 
 Under the editor, the codecs are our own. H.264, HEVC, AV1, ProRes, AAC, Opus and the rest are written in Rust in this repository. Cutlass does not bundle FFmpeg.
+
+<p align="center">
+  <img src="assets/screenshots/mac-editor.webp" alt="The Cutlass editor on a Mac: effects on the left, the video in the middle, text settings on the right and the timeline below" width="100%">
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/iphone-home.webp" alt="Cutlass on an iPhone: recent projects above a grid of clips to start from" width="24%">
+  <img src="assets/screenshots/iphone-editor.webp" alt="The iPhone editor with video, sound, text and effects on the timeline" width="24%">
+  <img src="assets/screenshots/iphone-effects.webp" alt="Choosing a video effect on the iPhone" width="24%">
+  <img src="assets/screenshots/iphone-backgrounds.webp" alt="A drawn daisy background behind a clip on the iPhone" width="24%">
+</p>
 
 ## Download
 
@@ -131,6 +143,16 @@ when it is no longer needed. The host must build and link the Rust
 and regenerate the Swift bindings. The ShotsIn project runs its own Rust
 build phase for the selected target.
 
+`CutlassMediaPickerEntry` embeds the media browser without standalone
+navigation. Hosts can use `onSelectionChange` to render their own continue
+action and omit `onDrafts` when they provide a separate drafts button.
+Package builds use the host's accent color; Android hosts enable
+`BuildConfig.SHOTSIN_HOST` for ShotsIn's red controls.
+
+After merging upstream changes, rebuild both platforms' Rust libraries
+with their `build-rust.sh` scripts before running the apps. Generated
+bindings and native libraries must come from the same revision.
+
 ## Not here yet
 
 Cutlass is young. In the app, a feature that is drawn but not built is dimmed and marked **Later**, so you always know what works. The larger gaps today:
@@ -164,7 +186,16 @@ A bug report with the file that caused it is the most useful thing you can send.
 
 Use Cutlass on real footage and tell us where it breaks. The [issue forms](https://github.com/1mrnewton/cutlass/issues/new/choose) cover bugs, features, performance, and files that will not open.
 
-Sending code? Run the three checks above first. Shared crates stay free of any one platform, so the same edit works on the desktop and on phones.
+Sending code? The [contributing guide](CONTRIBUTING.md) has the checks and the rules. Ask questions and show what you made on [Discord](https://cutlass.sh/discord) or in [Discussions](https://github.com/1mrnewton/cutlass/discussions). Bugs and ideas go in an issue, and security problems go through the [security policy](SECURITY.md), not an issue. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Star history
+
+<a href="https://star-history.com/#1mrnewton/cutlass&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=1mrnewton/cutlass&type=Date&theme=dark">
+    <img alt="A chart of Cutlass's GitHub stars over time" src="https://api.star-history.com/svg?repos=1mrnewton/cutlass&type=Date">
+  </picture>
+</a>
 
 ## License
 
@@ -175,4 +206,4 @@ Cutlass is free under either license. Pick one.
 
 Copyright (c) 2026 1mrnewton
 
-Windows releases will be signed under the [code signing policy](CODE_SIGNING_POLICY.md).
+The [code signing policy](CODE_SIGNING_POLICY.md) says how releases are built, and which ones are signed.

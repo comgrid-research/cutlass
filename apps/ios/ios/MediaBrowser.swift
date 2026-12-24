@@ -17,7 +17,12 @@ struct MediaBrowser: View {
     let inProject: () -> Set<String>
     /// Whether the screen takes a part of a video, trimmed in the previewer.
     let trims: Bool
-    /// The picked items, in pick order.
+    /// A template's places, filled by the taps instead of a numbered list.
+    let places: TemplatePlaces?
+    /// How long a video must be, in microseconds; a shorter one is greyed.
+    let leastUs: Int64
+    /// The picked items, in pick order. Empty for a template, whose places
+    /// hold them.
     let add: ([PickedMedia]) -> Void
     /// Close without picking.
     let close: () -> Void
@@ -32,6 +37,10 @@ struct MediaBrowser: View {
     /// The picks, mirrored so SwiftUI redraws the numbers when they change.
     @State private var picks: [String] = []
     @State private var notice: String?
+    /// The notice is about linked places, whose fill can be taken back.
+    @State private var undoes = false
+    /// Asking whether linked places take the new clip too.
+    @State private var askingLinked = false
     /// The trimmed parts, mirrored from `pick` for the tiles.
     @State private var parts: [String: ClipPart] = [:]
     @State private var frames = TileFrames()
@@ -43,13 +52,13 @@ struct MediaBrowser: View {
     @State private var scrollTarget: String?
     /// The Files picker is open.
     @State private var importingFiles = false
-
-    /// The browser's coordinate space, which tiles report their frames in.
-    static let space = "mediaBrowser"
+    /// The list of albums is open.
+    @State private var showsSources = false
 
     init(
         most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
         inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
+        places: TemplatePlaces? = nil, leastUs: Int64 = 0,
         add: @escaping ([PickedMedia]) -> Void, close: @escaping () -> Void,
         useSystemPicker: @escaping () -> Void,
         embedded: Bool = false, openDrafts: (() -> Void)? = nil,
@@ -59,6 +68,8 @@ struct MediaBrowser: View {
         self.kinds = kinds
         self.inProject = inProject
         self.trims = trims
+        self.places = places
+        self.leastUs = leastUs
         self.add = add
         self.close = close
         self.useSystemPicker = useSystemPicker
@@ -95,20 +106,43 @@ struct MediaBrowser: View {
         }
         .onAppear { selectionChanged?(selectedMedia) }
         .onChange(of: picks) { _, _ in selectionChanged?(selectedMedia) }
-        .coordinateSpace(.named(Self.space))
         .overlay(alignment: .bottom) {
             if let notice {
-                Text(notice)
-                    .font(.footnote)
-                    .foregroundStyle(Palette.text)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Palette.bar, in: Capsule())
-                    .padding(.bottom, picks.isEmpty || previewing != nil || selectionChanged != nil ? 24 : 84)
-                    .transition(.opacity)
+                HStack(spacing: 14) {
+                    Text(notice).foregroundStyle(Palette.text)
+                    if undoes, let places {
+                        Button("Undo") {
+                            places.undo()
+                            self.notice = nil
+                        }
+                        .fontWeight(.semibold)
+                        .foregroundStyle(Palette.accent)
+                    }
+                }
+                .font(.footnote)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Palette.bar, in: Capsule())
+                .padding(.bottom, noticeBottom)
+                .transition(.opacity)
             }
         }
+        .alert("Change the linked clips too?", isPresented: $askingLinked) {
+            Button("Change all") { places?.replaceLinked() }
+            Button("Only this one", role: .cancel) {}
+        } message: {
+            Text("The clips with the same color dot use another photo or video.")
+        }
         .animation(.easeOut(duration: 0.2), value: notice)
+        .sheet(isPresented: $showsSources) {
+            LibrarySourceSheet(
+                title: "Show from", library: library, kinds: Array(kinds.tabs.prefix(1))
+            ) { tab, album in
+                library.tab = tab
+                library.album = album
+                showsSources = false
+            }
+        }
         .fileImporter(
             isPresented: $importingFiles, allowedContentTypes: fileTypes,
             allowsMultipleSelection: most != 1
@@ -119,6 +153,13 @@ struct MediaBrowser: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    /// How far up a notice sits, clear of the bar under the grid.
+    private var noticeBottom: CGFloat {
+        if previewing != nil || selectionChanged != nil { return 24 }
+        if places != nil { return PlacesBar.height + 10 }
+        return picks.isEmpty ? 24 : 84
     }
 
     /// The kinds of file Files offers: the same kinds the library tabs show.
@@ -134,6 +175,13 @@ struct MediaBrowser: View {
     /// newest when the screen takes only so many.
     private func addFiles(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
+        if let places {
+            for url in urls {
+                let file = PickedMedia.file(url)
+                answer(places.tap(file, id: url.absoluteString, video: file.isVideo))
+            }
+            return
+        }
         var items = library.assets(picks).map { PickedMedia.library($0, parts[$0.localIdentifier]) }
         items += urls.map(PickedMedia.file)
         if most > 0 { items = Array(items.suffix(Int(most))) }
@@ -141,8 +189,25 @@ struct MediaBrowser: View {
     }
 
     private var browser: some View {
+        Group {
+            if embedded {
+                VStack(spacing: 0) {
+                    embeddedHeader
+                    if library.access == .all || library.access == .some { tabs }
+                    browserContent
+                }
+            } else {
+                NavigationStack {
+                    browserContent
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { header }
+                }
+            }
+        }
+    }
+
+    private var browserContent: some View {
         VStack(spacing: 0) {
-            header
             switch library.access {
             case .notAsked: askFirst
             case .none:
@@ -158,47 +223,27 @@ struct MediaBrowser: View {
                     Color.clear.onAppear(perform: useSystemPicker)
                 }
             case .all, .some:
-                if kinds.tabs.count > 1 { tabs }
-                if library.access == .some { someBanner }
-                if library.tab == .albums && library.album == nil {
-                    albumList
-                } else {
-                    grid
+                grid
+                if let places {
+                    PlacesBar(places: places, thumbnails: library.thumbnails) { add([]) }
+                } else if !picks.isEmpty && selectionChanged == nil {
+                    addBar
                 }
-                if !picks.isEmpty && selectionChanged == nil { addBar }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(embedded ? Color.black : Color(white: 0.06))
         .animation(.easeOut(duration: 0.15), value: picks.isEmpty)
     }
 
-    private var header: some View {
+    private var embeddedHeader: some View {
         ZStack {
-            Text(library.album?.title ?? title)
+            Text("Add media")
                 .font(.headline)
                 .foregroundStyle(Palette.text)
                 .lineLimit(1)
                 .padding(.horizontal, 52)
             HStack {
-                if library.album != nil {
-                    Button { library.album = nil } label: {
-                        HugeIcon("chevronLeft")
-                            .foregroundStyle(Palette.text)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Albums")
-                } else if !embedded {
-                    Button(action: close) {
-                        HugeIcon("close")
-                            .foregroundStyle(Palette.text)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Close")
-                } else {
-                    Color.clear.frame(width: 44, height: 44)
-                }
                 Spacer()
                 if let openDrafts {
                     Button("Drafts", action: openDrafts)
@@ -217,38 +262,65 @@ struct MediaBrowser: View {
         }
         .padding(.horizontal, 6)
         .frame(height: 48)
+        .background(.black)
     }
 
-    private var title: String {
-        switch kinds {
-        case .all: "Add media"
-        case .videos: "Choose a video"
-        case .photos: "Choose a photo"
+    /// Close, what the grid shows, and Files, in the system's bar, which
+    /// draws the glass and the blur the grid scrolls into.
+    @ToolbarContentBuilder private var header: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button(action: close) { HugeIcon("close") }
+                .tint(.white)
+                .accessibilityLabel("Close")
+        }
+        ToolbarItem(placement: .principal) {
+            if library.access == .all || library.access == .some { tabs }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button { importingFiles = true } label: { HugeIcon("folder") }
+                .tint(.white)
+                .accessibilityLabel("Files")
+                .accessibilityHint("Pick from the Files app")
         }
     }
 
+    /// The first kind also stands for the albums: its name is the open
+    /// album's, and a tap while it shows opens the list of them.
     private var tabs: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: 20) {
             ForEach(kinds.tabs) { tab in
-                let on = library.tab == tab
+                let first = tab == kinds.tabs.first
+                let on = library.tab == tab || (first && library.tab == .albums)
                 Button {
-                    library.tab = tab
+                    if first && on { showsSources = true } else { library.tab = tab }
                 } label: {
-                    VStack(spacing: 6) {
-                        Text(tab.rawValue)
-                            .font(.subheadline.weight(on ? .semibold : .regular))
-                            .foregroundStyle(on ? Palette.text : Palette.muted)
+                    HStack(spacing: 4) {
+                        AtMost(width: kinds.tabs.count > 1 ? 84 : 200) {
+                            Text(first ? library.album?.title ?? tab.rawValue : tab.rawValue)
+                                .font(.subheadline.weight(on ? .semibold : .regular))
+                                .lineLimit(1)
+                        }
+                        if first {
+                            HugeIcon("chevron", size: 14)
+                                .rotationEffect(.degrees(90))
+                        }
+                    }
+                    .foregroundStyle(on ? Palette.text : Palette.onGlow)
+                    .frame(height: 44)
+                    .overlay(alignment: .bottom) {
                         Capsule()
                             .fill(on ? Palette.text : .clear)
                             .frame(width: 18, height: 2.5)
+                            .padding(.bottom, 4)
                     }
+                    .contentShape(Rectangle())
                 }
                 .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityHint(first && on ? "Shows your albums" : "")
             }
-            Spacer()
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        // The bar has one height at every text size.
+        .dynamicTypeSize(.large)
     }
 
     /// Limited access: say so, and offer to change the chosen items.
@@ -286,10 +358,10 @@ struct MediaBrowser: View {
             } label: {
                 Text("Continue")
                     .font(.headline)
-                    .foregroundStyle(Palette.exportInk)
+                    .foregroundStyle(Palette.buttonInk)
                     .frame(maxWidth: 260)
                     .padding(.vertical, 12)
-                    .background(Palette.accent, in: Capsule())
+                    .background(Palette.button, in: Capsule())
             }
             .padding(.top, 8)
             Button("Use the system picker", action: useSystemPicker)
@@ -309,6 +381,7 @@ struct MediaBrowser: View {
             } else {
                 ScrollViewReader { scroller in
                 ScrollView {
+                    if library.access == .some { someBanner }
                     LazyVGrid(
                         columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 4),
                         spacing: 2
@@ -319,7 +392,8 @@ struct MediaBrowser: View {
                             LibraryTile(
                                 asset: asset, number: picks.isEmpty ? nil : pick.number(id: id),
                                 used: used.contains(id), part: parts[id],
-                                showsCircle: most != 1, thumbnails: library.thumbnails,
+                                showsCircle: most != 1 && places == nil,
+                                places: places, leastUs: leastUs, thumbnails: library.thumbnails,
                                 tap: { tap(id) },
                                 preview: {
                                     previewing = asset
@@ -328,7 +402,7 @@ struct MediaBrowser: View {
                             )
                             .opacity(showing == id ? 0 : 1)
                             .onGeometryChange(for: CGRect.self) { proxy in
-                                proxy.frame(in: .named(Self.space))
+                                proxy.frame(in: .global)
                             } action: { frame in
                                 frames.frames[id] = frame
                             }
@@ -339,58 +413,20 @@ struct MediaBrowser: View {
                     .padding(.bottom, picks.isEmpty ? 0 : 8)
                 }
                 .onGeometryChange(for: CGRect.self) { proxy in
-                    proxy.frame(in: .named(Self.space))
+                    proxy.frame(in: .global)
                 } action: { frame in
                     frames.grid = frame
                 }
+                .softTitleEdge()
+                // Another kind or album starts at its newest item.
+                .id(library.album?.id ?? library.tab.rawValue)
                 .onChange(of: scrollTarget) { _, target in
                     guard let target else { return }
-                    scroller.scrollTo(target, anchor: .center)
+                    // Only as far as it takes: centering a tile near the top
+                    // leaves a gap under the bar on iOS 27.
+                    scroller.scrollTo(target)
                     scrollTarget = nil
                 }
-                }
-            }
-        }
-        .frame(maxHeight: .infinity)
-    }
-
-    /// The albums, each with its newest picture, name and count.
-    private var albumList: some View {
-        Group {
-            if library.albums.isEmpty {
-                Text("No albums")
-                    .font(.subheadline)
-                    .foregroundStyle(Palette.muted)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(library.albums) { album in
-                            Button { library.album = album } label: {
-                                HStack(spacing: 12) {
-                                    AssetThumbnail(asset: album.cover, side: 64, thumbnails: library.thumbnails)
-                                        .frame(width: 64, height: 64)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(album.title)
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(Palette.text)
-                                            .lineLimit(1)
-                                        Text("\(album.count)")
-                                            .font(.footnote.monospacedDigit())
-                                            .foregroundStyle(Palette.muted)
-                                    }
-                                    Spacer()
-                                    HugeIcon("chevron", size: 16)
-                                        .foregroundStyle(Palette.faint)
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("\(album.title), \(album.count) items")
-                        }
-                    }
                 }
             }
         }
@@ -430,10 +466,10 @@ struct MediaBrowser: View {
             } label: {
                 Text(most == 1 ? "Add" : "Add (\(picks.count))")
                     .font(.headline)
-                    .foregroundStyle(Palette.exportInk)
+                    .foregroundStyle(Palette.buttonInk)
                     .padding(.horizontal, 22)
                     .padding(.vertical, 10)
-                    .background(Palette.accent, in: Capsule())
+                    .background(Palette.button, in: Capsule())
             }
         }
         .padding(.horizontal, 16)
@@ -447,6 +483,17 @@ struct MediaBrowser: View {
     }
 
     private func tap(_ id: String) {
+        if let places {
+            guard let asset = library.assets([id]).first else { return }
+            previewing = nil
+            showing = nil
+            answer(places.tap(asset))
+            return
+        }
+        if leastUs > 0, let asset = library.assets([id]).first, asset.isShorter(than: leastUs) {
+            say("This clip needs a video of at least \(placeLength(lengthUs: leastUs))")
+            return
+        }
         if pick.tap(id: id) == .full {
             say("You can add up to \(most) items")
         }
@@ -463,18 +510,170 @@ struct MediaBrowser: View {
         return kept
     }
 
-    private func say(_ text: String) {
+    /// Say what a tap did to a template's places, when it was more than
+    /// filling the chosen one.
+    private func answer(_ tap: PlaceTap) {
+        switch tap {
+        case let .filled(places):
+            if places > 1 { say("Filled \(places) linked clips", undoes: true) } else { notice = nil }
+        case .askLinked:
+            notice = nil
+            askingLinked = true
+        case .full: say("All clips are picked. Tap one to change it.")
+        case let .refused(reason): say(reason)
+        }
+    }
+
+    private func say(_ text: String, undoes: Bool = false) {
         notice = text
+        self.undoes = undoes
         Task {
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .seconds(undoes ? 4 : 2))
             if notice == text { notice = nil }
         }
     }
 }
 
+/// Its content's own width up to a limit. The bar gives its middle all the
+/// width it asks for, so a long album name would run under the buttons.
+private struct AtMost: Layout {
+    let width: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let own = content.sizeThatFits(.unspecified)
+        return own.width <= width ? own : content.sizeThatFits(.init(width: width, height: nil))
+    }
+
+    func placeSubviews(
+        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+    ) {
+        subviews.first?.place(at: bounds.origin, proposal: .init(bounds.size))
+    }
+}
+
+/// Which items a screen shows: a kind, the Files app, or an album. The
+/// system's own sheet, bar and list, so it looks and closes like every other
+/// sheet on the phone; it floats at half height and stays there.
+struct LibrarySourceSheet: View {
+    let title: String
+    let library: MediaLibrary
+    let kinds: [MediaLibrary.Tab]
+    /// Open the Files app; nil where the screen has its own button for it.
+    var files: (() -> Void)?
+    let choose: (MediaLibrary.Tab, MediaLibrary.Album?) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(kinds) { kindRow($0) }
+                    if let files {
+                        Button(action: files) { label("Files", icon: "folder", chosen: false) }
+                    }
+                }
+                if !library.albums.isEmpty {
+                    Section("Albums") {
+                        ForEach(library.albums) { albumRow($0) }
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if #available(iOS 26, *) {
+                        Button(role: .close) { dismiss() }
+                    } else {
+                        Button("Close") { dismiss() }
+                    }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear { library.readAlbums() }
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func kindRow(_ tab: MediaLibrary.Tab) -> some View {
+        let chosen = library.album == nil && library.tab == tab
+        let icon = switch tab {
+        case .recents: "clock"
+        case .videos: "video"
+        case .photos: "photo"
+        case .albums: "rectangle.stack"
+        }
+        return Button { choose(tab, nil) } label: {
+            label(tab.rawValue, icon: icon, chosen: chosen)
+        }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func albumRow(_ album: MediaLibrary.Album) -> some View {
+        let chosen = library.album?.id == album.id
+        return Button { choose(.albums, album) } label: {
+            AlbumRow(album: album, thumbnails: library.thumbnails) {
+                if chosen { chosenMark }
+            }
+        }
+        .accessibilityLabel("\(album.title), \(album.count) items")
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func label(_ title: String, icon: String, chosen: Bool) -> some View {
+        HStack {
+            Label {
+                Text(title).foregroundStyle(Palette.text)
+            } icon: {
+                Image(systemName: icon).foregroundStyle(Palette.onGlow)
+            }
+            Spacer()
+            if chosen { chosenMark }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var chosenMark: some View {
+        Image(systemName: "checkmark")
+            .fontWeight(.semibold)
+            .foregroundStyle(Palette.accent)
+            .accessibilityHidden(true)
+    }
+}
+
+/// An album's newest picture, name and count, and what follows them.
+struct AlbumRow<Trailing: View>: View {
+    let album: MediaLibrary.Album
+    let thumbnails: PHCachingImageManager
+    @ViewBuilder let trailing: Trailing
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AssetThumbnail(asset: album.cover, side: 64, thumbnails: thumbnails)
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(album.title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Palette.text)
+                    .lineLimit(1)
+                Text("\(album.count)")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(Palette.onGlow)
+            }
+            Spacer()
+            trailing
+        }
+        .contentShape(Rectangle())
+    }
+}
+
 /// One library item: its picture, its length when it is a video, and its
 /// pick number.
-private struct LibraryTile: View {
+struct LibraryTile: View {
     let asset: PHAsset
     let number: UInt32?
     /// A clip in the project plays this item already.
@@ -482,18 +681,34 @@ private struct LibraryTile: View {
     /// The trimmed part of a video, when it has one.
     let part: ClipPart?
     let showsCircle: Bool
+    /// A template's places, read by the tile itself: the grid does not make
+    /// its tiles again when only these change.
+    var places: TemplatePlaces?
+    /// How long a video must be to fit.
+    var leastUs: Int64 = 0
+    /// The tile's width in points, for how sharp a picture to ask for.
+    var side: CGFloat = 110
     let thumbnails: PHCachingImageManager
     let tap: () -> Void
     /// Open the item in the previewer.
     let preview: () -> Void
 
+    /// In how many places of a template the item is.
+    private var count: Int { places?.count(asset.localIdentifier) ?? 0 }
+    /// Whether the template's chosen place takes the item.
+    private var fits: Bool { places?.takes(asset) ?? !asset.isShorter(than: leastUs) }
+
     var body: some View {
         Palette.lane
                 .aspectRatio(1, contentMode: .fit)
-                .overlay { AssetThumbnail(asset: asset, side: 110, thumbnails: thumbnails) }
+                .overlay { AssetThumbnail(asset: asset, side: side, thumbnails: thumbnails) }
                 .clipped()
                 .overlay {
-                    if number != nil { Color.black.opacity(0.35) }
+                    if !fits {
+                        Color.black.opacity(0.65)
+                    } else if number != nil || count > 0 {
+                        Color.black.opacity(0.35)
+                    }
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if asset.mediaType == .video {
@@ -533,7 +748,7 @@ private struct LibraryTile: View {
                     }
                 }
                 .overlay {
-                    if number != nil {
+                    if number != nil || count > 0 {
                         Rectangle().strokeBorder(Palette.accent, lineWidth: 2)
                             .allowsHitTesting(false)
                     }
@@ -544,8 +759,8 @@ private struct LibraryTile: View {
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction(named: "Preview", preview)
                 .accessibilityLabel(label)
-        .accessibilityValue(number.map { "Picked, number \($0)" } ?? "")
-        .accessibilityAddTraits(number != nil ? .isSelected : [])
+        .accessibilityValue(picked)
+        .accessibilityAddTraits(number != nil || count > 0 ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -553,9 +768,16 @@ private struct LibraryTile: View {
         if let number {
             Text("\(number)")
                 .font(.caption.weight(.bold).monospacedDigit())
-                .foregroundStyle(Palette.exportInk)
+                .foregroundStyle(Palette.accentInk)
                 .frame(width: 22, height: 22)
                 .background(Palette.accent, in: Circle())
+        } else if count > 0 {
+            Text("×\(count)")
+                .font(.caption.weight(.bold).monospacedDigit())
+                .foregroundStyle(Palette.accentInk)
+                .padding(.horizontal, 6)
+                .frame(minWidth: 22, minHeight: 22)
+                .background(Palette.accent, in: Capsule())
         } else if showsCircle {
             Circle()
                 .strokeBorder(.white.opacity(0.9), lineWidth: 1.5)
@@ -569,6 +791,12 @@ private struct LibraryTile: View {
         part.map { $0.endUs - $0.startUs } ?? Int64(asset.duration * 1_000_000)
     }
 
+    private var picked: String {
+        if let number { return "Picked, number \(number)" }
+        if count > 0 { return count == 1 ? "In 1 clip" : "In \(count) clips" }
+        return fits ? "" : "Does not fit this clip"
+    }
+
     private var label: String {
         let kind = asset.mediaType == .video
             ? "Video, \(mediaLength(lengthUs: shownLength))"
@@ -579,7 +807,7 @@ private struct LibraryTile: View {
 
 /// A library item's picture, filled to its frame; `side` is the frame's
 /// width in points. Nothing is drawn for no item.
-private struct AssetThumbnail: View {
+struct AssetThumbnail: View {
     let asset: PHAsset?
     let side: CGFloat
     let thumbnails: PHCachingImageManager
@@ -657,15 +885,24 @@ enum PickedMedia {
 extension View {
     /// Open Cutlass's media browser while `isPresented` is set, or the
     /// system picker when the library is closed to Cutlass. `picked` gets
-    /// the items in the order they were picked.
+    /// the items in the order they were picked; with `afterClosing`, once
+    /// the browser is gone, for a screen that then opens a cover of its own.
     func mediaBrowser(
         isPresented: Binding<Bool>, most: UInt32 = 0, kinds: MediaLibrary.Kinds = .all,
         inProject: @escaping () -> Set<String> = { [] }, trims: Bool = false,
+        leastUs: Int64 = 0, afterClosing: Bool = false,
         picked: @escaping ([PickedMedia]) -> Void
     ) -> some View {
         modifier(MediaBrowserPresenter(
             isPresented: isPresented, most: most, kinds: kinds, inProject: inProject,
-            trims: trims, picked: picked))
+            trims: trims, leastUs: leastUs, afterClosing: afterClosing, picked: picked))
+    }
+}
+
+private extension PHAsset {
+    /// A video shorter than `us`; a photo never is.
+    func isShorter(than us: Int64) -> Bool {
+        mediaType == .video && Int64(duration * 1_000_000) < us
     }
 }
 
@@ -675,8 +912,12 @@ private struct MediaBrowserPresenter: ViewModifier {
     let kinds: MediaLibrary.Kinds
     let inProject: () -> Set<String>
     let trims: Bool
+    let leastUs: Int64
+    let afterClosing: Bool
     let picked: ([PickedMedia]) -> Void
 
+    /// The items picked, kept until the browser is gone.
+    @State private var waiting: [PickedMedia] = []
     @State private var browsing = false
     @State private var system = false
     /// The browser closed because access was refused: open the system
@@ -705,16 +946,21 @@ private struct MediaBrowserPresenter: ViewModifier {
                 picked(items.map(PickedMedia.system))
             }
             .fullScreenCover(isPresented: $browsing, onDismiss: {
+                if !waiting.isEmpty {
+                    let items = waiting
+                    waiting = []
+                    picked(items)
+                }
                 if systemAfterBrowser {
                     systemAfterBrowser = false
                     system = true
                 }
             }) {
                 MediaBrowser(
-                    most: most, kinds: kinds, inProject: inProject, trims: trims,
+                    most: most, kinds: kinds, inProject: inProject, trims: trims, leastUs: leastUs,
                     add: { items in
                         browsing = false
-                        picked(items)
+                        if afterClosing { waiting = items } else { picked(items) }
                     },
                     close: { browsing = false },
                     useSystemPicker: {

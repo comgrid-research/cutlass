@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 
 /**
@@ -32,16 +33,22 @@ class ExportService : Service() {
             return START_NOT_STICKY
         }
         channel(this)
-        val type = when {
-            Build.VERSION.SDK_INT >= 35 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            else -> 0
-        }
-        // ServiceCompat masks out the Android 15 mediaProcessing type.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION, notification(this, share), type)
+        if (Build.VERSION.SDK_INT >= 35) {
+            // Straight to the system: ServiceCompat keeps only the types it
+            // knows, and as of core 1.19.0 media processing is not one. It
+            // passes "none" instead, which Android 15 answers by ending the app.
+            startForeground(
+                NOTIFICATION,
+                notification(this, share),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING,
+            )
         } else {
-            startForeground(NOTIFICATION, notification(this, share))
+            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, NOTIFICATION, notification(this, share), type)
         }
         return START_NOT_STICKY
     }

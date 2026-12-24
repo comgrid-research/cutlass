@@ -31,7 +31,6 @@ android {
         versionName = workspaceVersion
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("boolean", "SHOTSIN_HOST", "false")
     }
 
     // The upload key, from the variables the release workflow sets from the

@@ -166,6 +166,7 @@ final class EditorModel {
     let picks = PicksState()
     /// Filter tile pictures by filter id, drawn by Rust once each.
     private(set) var posters: [String: CGImage] = [:]
+    private(set) var designPosters: [String: CGImage] = [:]
 
     /// Points per microsecond on the timeline. Rust holds it inside what
     /// the cut allows.
@@ -265,12 +266,16 @@ final class EditorModel {
 
     /// Open the project folder at `project`. Rust reads it off the main
     /// thread; the screen shows a spinner until it is open.
-    init(project: String) {
+    /// With `asTemplate`, `project` is a template's folder, opened only to
+    /// play it: Rust writes nothing there and refuses a save.
+    init(project: String, asTemplate: Bool = false) {
         let root = Places.root
         let bundle = Places.bundle
         Task.detached(priority: .userInitiated) { [weak self] in
             let opened = Result {
-                let editor = try Editor.open(root: root, bundle: bundle, project: project)
+                let editor = asTemplate
+                    ? try Editor.lookAtTemplate(root: root, bundle: bundle, template: project)
+                    : try Editor.open(root: root, bundle: bundle, project: project)
                 try editor.setFontFolders(folders: Places.fontFolders)
                 return (editor, (try? editor.fonts()) ?? [])
             }
@@ -642,6 +647,23 @@ final class EditorModel {
     }
 
     private var drawingPosters: Set<String> = []
+
+    /// The tile picture for the drawn background `name`, drawn off the main
+    /// thread once.
+    func designPoster(_ name: String) -> CGImage? {
+        if let image = designPosters[name] { return image }
+        if !drawingDesigns.contains(name) {
+            drawingDesigns.insert(name)
+            OffPool.run(on: OffPool.pictures, {
+                backgroundDesignPoster(name: name, width: 156, height: 156)?.image
+            }, then: { image in
+                if let image { self.designPosters[name] = image }
+            })
+        }
+        return nil
+    }
+
+    private var drawingDesigns: Set<String> = []
 
     // MARK: Text
 

@@ -92,7 +92,9 @@ public struct CutlassProjectsEntry: View {
                     self.project = nil
                 }
             } else {
-                ProjectsScreen(onOpen: { project = $0 }, onDismiss: onDismiss)
+                NavigationStack {
+                    ProjectsScreen(onOpen: { project = $0 }, onDismiss: onDismiss)
+                }
             }
         }
         .task {

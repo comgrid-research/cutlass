@@ -18,6 +18,8 @@ struct ExportSheet: View {
     let model: EditorModel
     let name: String
     var onVideoReady: ((URL) -> Void)? = nil
+    /// Go on to make a template of the project instead; nil hides it.
+    var makeTemplate: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var side: UInt32 = 1080
     /// Frames a second; 0 keeps the project's own.
@@ -49,10 +51,14 @@ struct ExportSheet: View {
     private static let sides = exportSides()
     private static let rates = exportRates()
 
-    init(model: EditorModel, name: String, onVideoReady: ((URL) -> Void)? = nil) {
+    init(
+        model: EditorModel, name: String, onVideoReady: ((URL) -> Void)? = nil,
+        makeTemplate: (() -> Void)? = nil
+    ) {
         self.model = model
         self.name = name
         self.onVideoReady = onVideoReady
+        self.makeTemplate = makeTemplate
         _phase = State(initialValue: onVideoReady == nil ? .choosing : .cleaning("Checking the sound", nil))
     }
 
@@ -74,7 +80,7 @@ struct ExportSheet: View {
         .padding(.bottom, 24)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Palette.panel)
-        .presentationDetents([.height(phase == .choosing ? 540 : 280)])
+        .presentationDetents([.height(phase == .choosing ? (makeTemplate == nil ? 540 : 592) : 280)])
         .presentationDragIndicator(busy ? .hidden : .visible)
         .interactiveDismissDisabled(busy)
         .onDisappear { removeFile() }
@@ -148,6 +154,11 @@ struct ExportSheet: View {
                 .font(.footnote)
                 .foregroundStyle(Palette.muted)
             wideButton("Export", action: start)
+            if let makeTemplate {
+                Button("Save as template", action: makeTemplate)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 32)
+            }
         }
     }
 
@@ -240,10 +251,10 @@ struct ExportSheet: View {
         Button(action: action) {
             Text(title)
                 .font(.headline)
-                .foregroundStyle(Palette.exportInk)
+                .foregroundStyle(Palette.buttonInk)
                 .frame(maxWidth: .infinity)
                 .frame(height: 46)
-                .background(Palette.export, in: RoundedRectangle(cornerRadius: 10))
+                .background(Palette.button, in: RoundedRectangle(cornerRadius: 10))
         }
     }
 

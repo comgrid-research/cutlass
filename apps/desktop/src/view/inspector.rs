@@ -22,7 +22,7 @@ use cutlass_model::{AnimType, Micros};
 use super::ViewState;
 
 /// The active tab color, and an on switch.
-pub(super) const ACCENT: Color32 = Color32::from_rgb(0x2a, 0xd4, 0xe0);
+pub(super) const ACCENT: Color32 = tokens::ACCENT;
 const PAGES: Color32 = tokens::INSET;
 const PAGE_ON: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3a);
 pub(super) const BOX: Color32 = tokens::RAISED;
@@ -1633,7 +1633,10 @@ fn canvas(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection
         later_row(ui, "Canvas");
         return;
     }
-    let on = !inspection.letterbox.is_empty();
+    let design = shell
+        .letterbox_pattern()
+        .map(|pattern| pattern.name.clone());
+    let on = design.is_some() || !inspection.letterbox.is_empty();
     let header = section(ui, state, "canvas", "Canvas", Some((on, true)), false);
     if header.toggled {
         let color = if on { "" } else { "#000000" };
@@ -1641,16 +1644,27 @@ fn canvas(shell: &mut Shell, ui: &mut Ui, state: &mut InspectorState, inspection
     }
     if header.open {
         body(ui, |ui| {
-            let picked = setting_row(shell, ui, KeyedSetting::CanvasColor, on, |ui| {
-                color_row(ui, state, "canvas-color", "Color", &inspection.letterbox)
-            });
-            if let Some(color) = picked {
-                send(shell, |shell| shell.set_letterbox(&color));
+            if super::backgrounds::designs_shown(ui, state, design.is_some()) {
+                super::backgrounds::designs(shell, ui, state, design.as_deref());
+            } else {
+                // A color kept under a design is not the one on screen.
+                let color = if design.is_some() {
+                    ""
+                } else {
+                    &inspection.letterbox
+                };
+                let keyed = on && design.is_none();
+                let picked = setting_row(shell, ui, KeyedSetting::CanvasColor, keyed, |ui| {
+                    color_row(ui, state, "canvas-color", "Color", color)
+                });
+                if let Some(color) = picked {
+                    send(shell, |shell| shell.set_letterbox(&color));
+                }
             }
             ui.add_space(6.0);
             let button = ui::Button::new("Apply to all")
                 .text_size(12.0)
-                .tip("Give every movie clip on this row this canvas colour");
+                .tip("Give every movie clip on this row this canvas");
             if ui.add(button).clicked() {
                 send(shell, Shell::apply_letterbox_to_all);
             }
@@ -1948,7 +1962,7 @@ fn key_buttons(ui: &mut Ui, keys: &cutlass_editor::ClipKeys, playhead: Micros) -
                     c + Vec2::new(-6.0, 0.0),
                 ];
                 let (fill, edge) = if on {
-                    (tokens::EXPORT, tokens::EXPORT)
+                    (tokens::ACCENT, tokens::ACCENT)
                 } else {
                     (Color32::TRANSPARENT, color)
                 };
@@ -2048,7 +2062,7 @@ fn graph_row(ui: &mut Ui, keys: &cutlass_editor::ClipKeys) -> Option<Option<Stri
                 painter.rect_stroke(
                     rect,
                     CornerRadius::same(6),
-                    Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::EXPORT),
+                    Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::ACCENT),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -2101,7 +2115,7 @@ fn animation_side(
         for (name, preset) in tiles {
             let on = preset.map(|(id, _)| id) == chosen_id;
             let stroke = if on {
-                Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::EXPORT)
+                Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::ACCENT)
             } else {
                 Stroke::NONE
             };
@@ -4372,7 +4386,7 @@ fn caption_styles(shell: &mut Shell, ui: &mut Ui, inspection: &Inspection) {
         for (name, key) in tiles {
             let on = inspection.caption_style == key;
             let stroke = if on {
-                Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::EXPORT)
+                Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::ACCENT)
             } else {
                 Stroke::NONE
             };
@@ -4407,7 +4421,7 @@ struct CatalogPage {
 
 /// The side of a catalog tile, and the gap between two.
 pub(super) const CATALOG_TILE: f32 = 60.0;
-const CATALOG_GAP: f32 = 6.0;
+pub(super) const CATALOG_GAP: f32 = 6.0;
 /// Tile pictures drawn in one frame; the rest follow in the next.
 const TILES_PER_FRAME: usize = 4;
 
@@ -4525,7 +4539,7 @@ pub(super) fn tile_frame(ui: &Ui, rect: Rect, response: &egui::Response, on: boo
         painter.rect_stroke(
             rect,
             CornerRadius::same(6),
-            Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::EXPORT),
+            Stroke::new(tokens::SELECTED_EDGE * 2.0, tokens::ACCENT),
             egui::StrokeKind::Inside,
         );
     }

@@ -196,13 +196,13 @@ fun ProjectsScreen(onDismiss: (() -> Unit)? = null, onOpen: (ProjectSummary) -> 
                             .fillMaxWidth()
                             .height(48.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Palette.export)
+                            .background(Palette.button)
                             .clickable { openMade { createProject(Places.root) } },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             if (onDismiss == null) "New project" else "New clip",
-                            color = Palette.exportInk,
+                            color = Palette.buttonInk,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 17.sp,
                         )
