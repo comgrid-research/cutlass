@@ -30,6 +30,8 @@
 //! then holds, and the chain goes on in a new texture. The picture as it
 //! entered the effect is always kept, as the canvas bytes it came in.
 
+mod soft;
+
 use crate::body::BODY;
 use crate::drawn::{DRAWN, MATTES, NOISE};
 use crate::pool::{Bind, TextureKey};
@@ -62,7 +64,11 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::MotionBlur
         | Block::Focus
         | Block::Glow
-        | Block::Blend => Some(Space::Light),
+        | Block::Blend
+        | Block::SpectralZoom
+        | Block::LightPanels
+        | Block::StripFocus
+        | Block::StreakTear => Some(Space::Light),
         // Pixels moved, not mixed.
         Block::Transform
         | Block::RgbSplit
@@ -82,7 +88,8 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Displace
         | Block::Polar
         | Block::Offset
-        | Block::Pattern => None,
+        | Block::Pattern
+        | Block::EchoFrames => None,
         // Colour tuned by eye, and light whose thresholds and strengths
         // were tuned on encoded values.
         Block::Grade
@@ -113,6 +120,12 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::Rain
         | Block::Sparks
         | Block::Emitter
+        | Block::FilmGate
+        | Block::SubjectDust
+        | Block::SubjectTrace
+        | Block::SubjectWaves
+        | Block::Filament
+        | Block::SlantSplit
         | Block::Fog
         | Block::Smoke
         | Block::FilmGrain
@@ -129,7 +142,10 @@ pub(crate) const fn space(block: Block) -> Option<Space> {
         | Block::SubjectSparks
         | Block::SubjectEcho
         | Block::Fractal
-        | Block::Dissolve => Some(Space::Display),
+        | Block::Dissolve
+        | Block::ScanOut
+        | Block::Quarters
+        | Block::FilmEnd => Some(Space::Display),
     }
 }
 
@@ -262,6 +278,22 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("../shaders/effects/distort/offset.wgsl"),
     "\n",
+    include_str!("../shaders/effects/blur/spectral_zoom.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/blur/strip_focus.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/lighting/light_panels.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/quarters.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/echo_frames.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/shape/slant_split.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/noise/drift.wgsl"),
+    "\n",
+    include_str!("../shaders/effects/noise/filament.wgsl"),
+    "\n",
     include_str!("../shaders/effects/base/entry.wgsl"),
     "\n",
     include_str!("../shaders/effects/kernel.wgsl"),
@@ -332,6 +364,11 @@ const SMOOTH_UP: u32 = 102;
 const GLOW_BRIGHT: u32 = 103;
 const GLOW_UP: u32 = 104;
 const GLOW_ADD: u32 = 105;
+const DRIFT_MAP: u32 = 110;
+const SUBJECT_SOFT: u32 = 111;
+const SUBJECT_MIDDLE: u32 = 112;
+const DUST_MAP: u32 = 113;
+const BEHIND_SUBJECT: u32 = 114;
 
 /// The short side, in pixels, at which a glow's finest level is the
 /// picture's own pixels. Its levels are set by this share of the short
@@ -363,6 +400,22 @@ pub(crate) fn plan(step: &Step, size: (u32, u32)) -> Plan {
         }
         Block::Glow => glow_plan(&step.values, size),
         Block::Focus => focus_plan(step, size),
+        Block::SpectralZoom => soft::spectral_plan(step, size),
+        Block::LightPanels => soft::panels_plan(step, size),
+        Block::StripFocus => soft::strips_plan(step, size),
+        Block::StreakTear => soft::streaks_plan(step, size),
+        Block::SubjectDust => dust_plan(step, size),
+        Block::SubjectTrace => placed_subject_plan(step),
+        Block::SubjectWaves => soft_subject_plan(step, size),
+        Block::Filament => {
+            let [progress, reverse, _, thread, _, _, seed, ..] = step.values;
+            let gone = if reverse < 0.5 {
+                progress
+            } else {
+                1.0 - progress
+            };
+            drift_plan(step, size, [3.5, 4.0, 6.0 / thread.max(0.01), gone, seed])
+        }
         _ => Plan {
             work: Vec::new(),
             draws: vec![Draw {
@@ -545,6 +598,138 @@ fn blur_plan(reach: f32) -> Plan {
     Plan { work, draws }
 }
 
+/// Times smaller than any picture's side: a working picture this much
+/// smaller is one pixel.
+const ONE_PIXEL: u32 = 4096;
+
+/// A block that goes by where the subject is: its middle found once, into
+/// a picture of one pixel, then the block, which reads it.
+fn placed_subject_plan(step: &Step) -> Plan {
+    let middle = Picture::Work(0);
+    let mut last = kernel(
+        step.block.code(),
+        0,
+        Picture::Current,
+        Picture::Current,
+        &step.values,
+    );
+    last.other = Some(middle);
+    Plan {
+        work: vec![ONE_PIXEL],
+        draws: vec![
+            kernel(SUBJECT_MIDDLE, 0, Picture::Current, middle, &[]),
+            last,
+        ],
+    }
+}
+
+/// The threads' shapes a shorter side in dust.
+const DUST_THREADS: f32 = 14.0;
+
+/// The short side, in pixels, of the picture that covers a gone subject,
+/// and its blur in those pixels.
+const BEHIND_SIDE: u32 = 96;
+const BEHIND_SIGMA: f32 = 2.0;
+
+/// A subject carried off as dust: its middle found once, what is round it
+/// carried over it small and blurred, and the noises the dust goes by
+/// drawn beside that, then the block, which only reads them.
+fn dust_plan(step: &Step, size: (u32, u32)) -> Plan {
+    let [_, _, angle, _, _, _, seed, ..] = step.values;
+    let [middle, behind, across, map] = [0, 1, 2, 3].map(Picture::Work);
+    let mut noises = kernel(DUST_MAP, 0, behind, map, &[angle, DUST_THREADS, seed]);
+    noises.other = Some(middle);
+    let mut last = kernel(
+        step.block.code(),
+        0,
+        Picture::Current,
+        Picture::Current,
+        &step.values,
+    );
+    last.other = Some(map);
+    let small = shrink_to(size, BEHIND_SIDE);
+    Plan {
+        work: vec![ONE_PIXEL, small, small, shrink_to(size, DRIFT_SIDE)],
+        draws: vec![
+            kernel(SUBJECT_MIDDLE, 0, Picture::Current, middle, &[]),
+            kernel(BEHIND_SUBJECT, 0, Picture::Current, behind, &[]),
+            kernel(GAUSS, 0, behind, across, &[BEHIND_SIGMA]),
+            kernel(GAUSS, 1, across, behind, &[BEHIND_SIGMA]),
+            noises,
+            last,
+        ],
+    }
+}
+
+/// How wide the blur of a subject's edge is, as a share of the short side.
+const SOFT_EDGE: f32 = 0.015;
+
+/// A block that reads the subject with a soft edge: the subject drawn as
+/// small as the blur can still be held on, blurred, then the block, which
+/// reads it once wherever it would have looked round a pixel in rings.
+fn soft_subject_plan(step: &Step, size: (u32, u32)) -> Plan {
+    let sigma = SOFT_EDGE * size.0.min(size.1) as f32;
+    let mut shrink = 1;
+    while shrink < MAX_SHRINK && sigma / (shrink * 2) as f32 >= MIN_SIGMA_TEXELS {
+        shrink *= 2;
+    }
+    let sigma = sigma / shrink as f32;
+    let (soft, across) = (Picture::Work(0), Picture::Work(1));
+    let mut last = kernel(
+        step.block.code(),
+        0,
+        Picture::Current,
+        Picture::Current,
+        &step.values,
+    );
+    last.other = Some(soft);
+    Plan {
+        work: vec![shrink, shrink],
+        draws: vec![
+            kernel(SUBJECT_SOFT, 0, Picture::Current, soft, &[]),
+            kernel(GAUSS, 0, soft, across, &[sigma]),
+            kernel(GAUSS, 1, across, soft, &[sigma]),
+            last,
+        ],
+    }
+}
+
+/// The short side, in pixels, a drift map is drawn at or just over: its
+/// finest shapes are still a few texels across, and a larger picture
+/// costs no more noise than this one.
+const DRIFT_SIDE: u32 = 540;
+
+/// A block that carries the picture away on noise: the noises drawn once
+/// into a smaller picture (`drift`: the shapes a shorter side of its flow,
+/// its front and its threads, how far the flow has changed, and the seed),
+/// then the block, which only reads them.
+fn drift_plan(step: &Step, size: (u32, u32), drift: [f32; 5]) -> Plan {
+    let shrink = shrink_to(size, DRIFT_SIDE);
+    let map = Picture::Work(0);
+    let mut last = kernel(
+        step.block.code(),
+        0,
+        Picture::Current,
+        Picture::Current,
+        &step.values,
+    );
+    last.other = Some(map);
+    Plan {
+        work: vec![shrink],
+        draws: vec![kernel(DRIFT_MAP, 0, Picture::Current, map, &drift), last],
+    }
+}
+
+/// The most times smaller than `size`, a power of two, a picture can be
+/// with its short side still `side` pixels or more.
+fn shrink_to(size: (u32, u32), side: u32) -> u32 {
+    let mut shrink = 1;
+    while shrink < MAX_SHRINK && size.0.min(size.1) / (shrink * 2) >= side {
+        shrink *= 2;
+    }
+    shrink
+}
+
 /// The widest a focus blur's taps reach on the picture they read, in its
 /// texels: 48 taps over a disc this wide sit about a texel and a half
 /// apart.
@@ -604,9 +789,9 @@ pub(crate) struct Effects {
     /// Each kernel's pipeline for each stage, built on first use: a shader
     /// with every kernel in it took about 5 s a pipeline to build on a
     /// Galaxy Note10+, and one with only the kernel drawn takes about 10 ms.
-    built: std::sync::Mutex<
-        std::collections::HashMap<(u32, Stage), std::sync::Arc<wgpu::RenderPipeline>>,
-    >,
+    built: std::sync::Mutex<std::collections::HashMap<Wanted, Slot>>,
+    /// Where a draw that must not wait asks for a pipeline.
+    asks: std::sync::Arc<std::sync::OnceLock<std::sync::mpsc::Sender<Wanted>>>,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// A clear picture one pixel wide, bound as the subject when a chain
@@ -624,9 +809,19 @@ pub(crate) struct Effects {
     pool: std::sync::Arc<crate::pool::Pool>,
 }
 
+/// One kernel's pipeline: its code, and the draw it is for.
+pub(crate) type Wanted = (u32, Stage);
+
+/// A kernel's pipeline, or the place it goes. One is built with the map
+/// unlocked, so only a draw that needs it waits.
+type Slot = std::sync::Arc<std::sync::OnceLock<wgpu::RenderPipeline>>;
+
+/// The code of no kernel, whose shader hands the picture on as it is.
+const NO_KERNEL: u32 = u32::MAX;
+
 /// Which draw of a chain a kernel's pipeline is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Stage {
+pub(crate) enum Stage {
     /// Into a light picture for the next draw.
     Plain,
     /// The chain's last draw, into the canvas format, from encoded values
@@ -688,6 +883,10 @@ struct Kernels {
 
 impl Kernels {
     fn new(whole: String) -> Self {
+        // Git on Windows may check the shaders out with its own line ends.
+        // The cut then found nothing, and each effect's pipeline compiled
+        // the shader of every effect.
+        let whole = whole.replace("\r\n", "\n");
         let split = whole.find(KERNEL_FN).and_then(|start| {
             let length = whole[start..].find("\n}\n")? + 3;
             Some((start, start + length))
@@ -829,34 +1028,80 @@ fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl Effects {
-    /// `kernel`'s pipeline for `stage`, built now if no draw has used it.
-    fn pipeline(&self, kernel: u32, stage: Stage) -> std::sync::Arc<wgpu::RenderPipeline> {
+    /// The place of `wanted`'s pipeline, and whether no draw asked before.
+    fn slot(&self, wanted: Wanted) -> (Slot, bool) {
         let mut built = match self.built.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if let Some(pipeline) = built.get(&(kernel, stage)) {
-            return std::sync::Arc::clone(pipeline);
+        let new = !built.contains_key(&wanted);
+        (std::sync::Arc::clone(built.entry(wanted).or_default()), new)
+    }
+
+    /// `kernel`'s pipeline for `stage`, built now if no draw has used it.
+    /// `None` when the draw must not wait for it: it is asked for.
+    fn pipeline(&self, kernel: u32, stage: Stage) -> Option<wgpu::RenderPipeline> {
+        let wanted = (kernel, stage);
+        let (slot, new) = self.slot(wanted);
+        if let Some(pipeline) = slot.get() {
+            return Some(pipeline.clone());
         }
+        if crate::ahead::must_not_wait() {
+            if new {
+                crate::Renderer::ask(&self.asks, wanted);
+            }
+            crate::ahead::leave_out();
+            return None;
+        }
+        Some(slot.get_or_init(|| self.compile(wanted)).clone())
+    }
+
+    /// Build `wanted`'s pipeline unless it is built, or being built.
+    pub(crate) fn build(&self, wanted: Wanted) {
+        self.slot(wanted).0.get_or_init(|| self.compile(wanted));
+    }
+
+    /// Compile `kernel`'s shader for `stage`. One the driver refuses is
+    /// logged and hands the picture on as it is: the error would otherwise
+    /// end the program.
+    fn compile(&self, (kernel, stage): Wanted) -> wgpu::RenderPipeline {
+        let started = std::time::Instant::now();
+        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let refused = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("cutlass-render effect"),
                 source: wgpu::ShaderSource::Wgsl(self.kernels.source(kernel).into()),
             });
-        let pipeline = std::sync::Arc::new(full_screen(
+        let pipeline = full_screen(
             &self.device,
             "cutlass-render effect",
             &module,
             &self.layout,
             stage.entry(),
             stage.format(),
-        ));
-        built.insert((kernel, stage), std::sync::Arc::clone(&pipeline));
-        pipeline
+        );
+        let refused = pollster::block_on(refused.pop());
+        let internal = pollster::block_on(internal.pop());
+        cutlass_logger::debug!(
+            "effect shader {kernel} {stage:?} built in {:?}",
+            started.elapsed()
+        );
+        match refused.or(internal) {
+            Some(error) if kernel != NO_KERNEL => {
+                cutlass_logger::error!("effect shader {kernel} {stage:?} was refused: {error}");
+                self.compile((NO_KERNEL, stage))
+            }
+            _ => pipeline,
+        }
     }
 
-    pub(crate) fn new(device: &wgpu::Device, pool: std::sync::Arc<crate::pool::Pool>) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        pool: std::sync::Arc<crate::pool::Pool>,
+        asks: std::sync::Arc<std::sync::OnceLock<std::sync::mpsc::Sender<Wanted>>>,
+    ) -> Self {
         let kernels = Kernels::new(format!("{LIGHT}{SHADER}{NOISE}{MATTES}{DRAWN}{BODY}"));
         let layout = effect_layout(device);
         let convert = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -919,6 +1164,7 @@ impl Effects {
             device: device.clone(),
             kernels,
             built: std::sync::Mutex::new(std::collections::HashMap::new()),
+            asks,
             pool,
             no_subject,
             layout,
@@ -991,9 +1237,36 @@ impl Effects {
         self.run_full(device, queue, encoder, input, size, steps, subject, None)
     }
 
-    /// [`Self::run_with`], its result drawn into `into` when given.
+    /// [`Self::run_with`], its result drawn into `into` when given. When a
+    /// step cannot be drawn yet, the picture comes back as it went in: half
+    /// of a chain can be anything, a mask or black.
     #[allow(clippy::too_many_arguments)]
     fn run_full(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        input: &wgpu::TextureView,
+        size: (u32, u32),
+        steps: &[Step],
+        subject: Option<&wgpu::TextureView>,
+        into: Option<&wgpu::TextureView>,
+    ) -> wgpu::TextureView {
+        let before = crate::ahead::left_out();
+        let output = self.chain(device, queue, encoder, input, size, steps, subject, into);
+        if crate::ahead::left_out() == before {
+            return output;
+        }
+        let Some(into) = into else {
+            return input.clone();
+        };
+        self.convert(device, encoder, &self.out_of_encoded, input, into);
+        into.clone()
+    }
+
+    /// Every step of [`Self::run_full`], in order.
+    #[allow(clippy::too_many_arguments)]
+    fn chain(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1106,19 +1379,21 @@ impl Effects {
                     (false, _, Some(Space::Light)) => Stage::IntoLight,
                     (false, _, None) => Stage::Plain,
                 };
-                let pipeline = self.pipeline(draw.kernel, stage);
-                self.pass(
-                    device,
-                    queue,
-                    encoder,
-                    &pipeline,
-                    read,
-                    other,
-                    subject,
-                    target,
-                    target_size,
-                    &draw,
-                );
+                // A draw that must not wait still asks for the rest.
+                if let Some(pipeline) = self.pipeline(draw.kernel, stage) {
+                    self.pass(
+                        device,
+                        queue,
+                        encoder,
+                        &pipeline,
+                        read,
+                        other,
+                        subject,
+                        target,
+                        target_size,
+                        &draw,
+                    );
+                }
                 if last {
                     return output;
                 }
@@ -1279,7 +1554,11 @@ impl Effects {
 }
 
 #[cfg(test)]
+mod look_tests;
+#[cfg(test)]
 mod noise_tests;
+#[cfg(test)]
+mod soft_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1307,6 +1586,18 @@ mod tests {
             crate::drawn::DRAWN,
             crate::body::BODY
         )
+    }
+
+    #[test]
+    fn a_shader_with_windows_line_ends_is_cut_the_same() {
+        let whole = whole_shader().replace("\r\n", "\n");
+        let kernels = super::Kernels::new(whole.clone());
+        let windows = super::Kernels::new(whole.replace('\n', "\r\n"));
+        assert!(!kernels.cases.is_empty());
+        assert_eq!(windows.cases, kernels.cases);
+        for code in [4, 9_999] {
+            assert_eq!(windows.source(code), kernels.source(code));
+        }
     }
 
     #[test]
@@ -1474,6 +1765,13 @@ mod tests {
             step(Block::Paper, &[]),
             step(Block::Crumple, &[]),
             step(Block::BurnAway, &[]),
+            step(Block::SpectralZoom, &[]),
+            step(Block::LightPanels, &[]),
+            step(Block::StripFocus, &[]),
+            step(Block::ScanOut, &[]),
+            step(Block::Quarters, &[]),
+            step(Block::StreakTear, &[]),
+            step(Block::FilmEnd, &[]),
         ];
         close(&draw(&renderer, &ROW, (4, 1), &resting), &ROW);
     }
@@ -2816,7 +3114,7 @@ mod tests {
     fn a_reveal_shows_only_what_it_has_reached_and_a_stretch_can_leave_black() {
         let Some(renderer) = renderer() else { return };
         let white = solid((8, 1), [255, 255, 255, 255]);
-        let black = solid((8, 1), [0, 0, 0, 255]);
+        let clear = solid((8, 1), [0; 4]);
         close(
             &draw(
                 &renderer,
@@ -2824,7 +3122,7 @@ mod tests {
                 (8, 1),
                 &[step(Block::Reveal, &[(0, 0.0)])],
             ),
-            &black,
+            &clear,
         );
         let half = draw(
             &renderer,
@@ -2834,7 +3132,7 @@ mod tests {
         );
         close(
             &half,
-            &[solid((4, 1), [255; 4]), solid((4, 1), [0, 0, 0, 255])].concat(),
+            &[solid((4, 1), [255; 4]), solid((4, 1), [0; 4])].concat(),
         );
         let narrow = draw(
             &renderer,

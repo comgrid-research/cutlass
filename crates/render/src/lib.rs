@@ -19,6 +19,7 @@
 
 #![forbid(unsafe_code)]
 
+mod ahead;
 mod blur;
 mod body;
 mod card;
@@ -27,6 +28,7 @@ mod colour;
 mod cross;
 mod cut;
 mod drawn;
+mod edge;
 mod effect;
 mod frame;
 mod glass;
@@ -75,6 +77,7 @@ impl Batch<'_> {
     /// When a layer's picture or size is refused.
     pub fn draw(&mut self, canvas: &Canvas, layers: &[Layer<'_>]) -> Result<(), RenderError> {
         let size = canvas.size();
+        self.renderer.pool.begin();
         self.renderer
             .draw_into(&mut self.encoder, canvas.view(), size, layers, size)
     }
@@ -97,6 +100,8 @@ pub enum RenderError {
     Bytes { expected: usize, actual: usize },
     /// The canvas could not be read back.
     Readback(String),
+    /// The GPU refused part of a frame, as when its memory is full.
+    Refused(String),
 }
 
 impl fmt::Display for RenderError {
@@ -110,11 +115,23 @@ impl fmt::Display for RenderError {
                 write!(formatter, "layer has {actual} bytes, expected {expected}")
             }
             Self::Readback(reason) => write!(formatter, "could not read the canvas: {reason}"),
+            Self::Refused(reason) => write!(formatter, "the GPU refused the frame: {reason}"),
         }
     }
 }
 
 impl std::error::Error for RenderError {}
+
+/// The graphics systems to open a device on: `chosen` when `WGPU_BACKEND`
+/// names some, else only Direct3D 12 on Windows, as the window does, since
+/// Vulkan crashed some Intel drivers, and any elsewhere.
+fn backends(chosen: Option<wgpu::Backends>) -> wgpu::Backends {
+    match chosen {
+        Some(chosen) => chosen,
+        None if cfg!(target_os = "windows") => wgpu::Backends::DX12,
+        None => wgpu::Backends::all(),
+    }
+}
 
 /// Pipelines and a sampler on one device.
 pub struct Renderer {
@@ -125,6 +142,7 @@ pub struct Renderer {
     effects: on_use::OnUse<effect::Effects>,
     colours: on_use::OnUse<colour::Colours>,
     cuts: on_use::OnUse<cut::Cuts>,
+    edges: on_use::OnUse<edge::Edges>,
     relights: on_use::OnUse<relight::Relights>,
     retouches: on_use::OnUse<retouch::Retouches>,
     packages: on_use::OnUse<package::Packages>,
@@ -151,6 +169,9 @@ pub struct Renderer {
     /// last effect writes straight into the canvas, instead of copying in
     /// and out. Off only in tests, to check both draw the same.
     shortcuts: bool,
+    /// Where a draw that must not wait asks for what is not built, once
+    /// [`Renderer::build_ahead`] started the thread that builds it.
+    asks: std::sync::Arc<std::sync::OnceLock<std::sync::mpsc::Sender<effect::Wanted>>>,
 }
 
 /// Imports a platform surface on `device` as two textures the layer shader
@@ -168,6 +189,7 @@ impl Renderer {
     #[must_use]
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         let pool = std::sync::Arc::new(pool::Pool::new());
+        let asks = std::sync::Arc::new(std::sync::OnceLock::new());
         let layers = {
             let device = device.clone();
             on_use::OnUse::new("layers", move || layer::Pipelines::new(&device))
@@ -180,8 +202,13 @@ impl Renderer {
         };
         let effects = {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            let asks = std::sync::Arc::clone(&asks);
             on_use::OnUse::guarded("effects", move || {
-                effect::Effects::new(&device, std::sync::Arc::clone(&pool))
+                effect::Effects::new(
+                    &device,
+                    std::sync::Arc::clone(&pool),
+                    std::sync::Arc::clone(&asks),
+                )
             })
         };
         let colours = {
@@ -194,6 +221,12 @@ impl Renderer {
             let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
             on_use::OnUse::guarded("cuts", move || {
                 cut::Cuts::new(&device, std::sync::Arc::clone(&pool))
+            })
+        };
+        let edges = {
+            let (device, pool) = (device.clone(), std::sync::Arc::clone(&pool));
+            on_use::OnUse::guarded("edges", move || {
+                edge::Edges::new(&device, std::sync::Arc::clone(&pool))
             })
         };
         let relights = {
@@ -262,6 +295,7 @@ impl Renderer {
             effects,
             colours,
             cuts,
+            edges,
             relights,
             retouches,
             packages,
@@ -278,6 +312,7 @@ impl Renderer {
             submitting: std::sync::Mutex::new(()),
             framing: std::sync::Mutex::new(()),
             shortcuts: true,
+            asks,
         }
     }
 
@@ -286,21 +321,34 @@ impl Renderer {
     /// draws; a frame that needs a group while it builds waits for that
     /// group only.
     pub fn warm(&self) {
-        let _ = self.layers.ready();
-        let _ = self.colours.ready();
-        let _ = self.mix.ready();
-        let _ = self.cross.ready();
-        let _ = self.cuts.ready();
-        let _ = self.keep.ready();
-        let _ = self.glass.ready();
-        let _ = self.blurs.ready();
-        let _ = self.vector.ready();
-        let _ = self.transition.ready();
-        let _ = self.relights.ready();
-        let _ = self.retouches.ready();
-        let _ = self.packages.ready();
-        let _ = self.effects.ready();
-        let _ = self.show.ready();
+        for group in 0..Self::GROUPS {
+            self.build_group(group);
+        }
+    }
+
+    /// How many pipeline groups there are.
+    pub(crate) const GROUPS: usize = 16;
+
+    /// Build one pipeline group, numbered in the order they are wanted.
+    pub(crate) fn build_group(&self, group: usize) {
+        match group {
+            0 => drop(self.layers.ready()),
+            1 => drop(self.colours.ready()),
+            2 => drop(self.effects.ready()),
+            3 => drop(self.cross.ready()),
+            4 => drop(self.transition.ready()),
+            5 => drop(self.mix.ready()),
+            6 => drop(self.cuts.ready()),
+            7 => drop(self.edges.ready()),
+            8 => drop(self.keep.ready()),
+            9 => drop(self.blurs.ready()),
+            10 => drop(self.vector.ready()),
+            11 => drop(self.glass.ready()),
+            12 => drop(self.relights.ready()),
+            13 => drop(self.retouches.ready()),
+            14 => drop(self.packages.ready()),
+            _ => drop(self.show.ready()),
+        }
     }
 
     /// Each pipeline group built so far and how long its build took.
@@ -312,6 +360,7 @@ impl Renderer {
             (self.effects.name(), self.effects.took()),
             (self.colours.name(), self.colours.took()),
             (self.cuts.name(), self.cuts.took()),
+            (self.edges.name(), self.edges.took()),
             (self.relights.name(), self.relights.took()),
             (self.retouches.name(), self.retouches.took()),
             (self.packages.name(), self.packages.took()),
@@ -335,12 +384,19 @@ impl Renderer {
 
     /// A renderer on its own device, for export and tests.
     pub fn headless() -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..wgpu::RequestAdapterOptions::default()
-        }))
-        .map_err(|error| RenderError::NoDevice(error.to_string()))?;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: backends(wgpu::Backends::from_env()),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter =
+            pollster::block_on(
+                instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::from_env()
+                        .unwrap_or(wgpu::PowerPreference::HighPerformance),
+                    ..wgpu::RequestAdapterOptions::default()
+                }),
+            )
+            .map_err(|error| RenderError::NoDevice(error.to_string()))?;
         able(
             adapter.get_downlevel_capabilities().flags,
             &adapter.limits(),
@@ -421,15 +477,18 @@ impl Renderer {
         full: (u32, u32),
     ) -> Result<(), RenderError> {
         let _frame = self.frame();
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("cutlass-render scaled frame"),
-            });
-        self.draw_into(&mut encoder, canvas.view(), canvas.size(), layers, full)?;
-        self.submit(encoder.finish());
-        self.pool.recycle();
-        Ok(())
+        self.watched(|| {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("cutlass-render scaled frame"),
+                });
+            self.pool.begin();
+            self.draw_into(&mut encoder, canvas.view(), canvas.size(), layers, full)?;
+            self.submit(encoder.finish());
+            self.pool.recycle();
+            Ok(())
+        })
     }
 
     /// Clear `target` and draw `layers` into it. A nested layer is drawn
@@ -454,7 +513,17 @@ impl Renderer {
         for layer in layers {
             match layer {
                 Layer::Rgba(rgba, placement) => {
-                    let uploaded = layer::Pipelines::upload_rgba(&self.pool, device, queue, rgba)?;
+                    let view = self.pool.once(rgba.bytes, (rgba.width, rgba.height), || {
+                        layer::Pipelines::upload_rgba(&self.pool, device, queue, rgba)
+                            .map(|uploaded| uploaded.views[0].clone())
+                    })?;
+                    let uploaded = layer::Uploaded {
+                        views: [view.clone(), view.clone(), view],
+                        size: (rgba.width, rgba.height),
+                        yuv: false,
+                        tone: cutlass_gpu::YuvTone::NONE,
+                        interleaved: false,
+                    };
                     bound.push(self.layers.bind(
                         &self.pool,
                         device,
@@ -774,6 +843,23 @@ impl Renderer {
                         device,
                         queue,
                         &canvas_picture(kept, size),
+                        Placement::canvas(size.0, size.1),
+                    ));
+                }
+                Layer::Edge(field) => {
+                    let Some(edges) = self.edges.ready() else {
+                        continue;
+                    };
+                    let first = blur::scratch(&self.pool, device, size);
+                    Self::paint(&self.layers, encoder, &first, &bound);
+                    let card = blur::scratch(&self.pool, device, size);
+                    edges.draw(device, queue, encoder, &first, &card, &field.scaled(scale));
+                    bound.clear();
+                    bound.push(self.layers.bind(
+                        &self.pool,
+                        device,
+                        queue,
+                        &canvas_picture(card, size),
                         Placement::canvas(size.0, size.1),
                     ));
                 }
@@ -1194,7 +1280,7 @@ impl Renderer {
 
     /// The canvas as premultiplied RGBA bytes, row by row with no padding.
     pub fn read(&self, canvas: &Canvas) -> Result<Vec<u8>, RenderError> {
-        canvas.read(&self.device, &|commands| self.submit(commands))
+        self.watched(|| canvas.read(&self.device, &|commands| self.submit(commands)))
     }
 
     /// Every one of `canvases` as [`Renderer::read`] gives it, copied in one
@@ -1203,7 +1289,32 @@ impl Renderer {
     /// # Errors
     /// When the GPU fails a copy or a buffer cannot be mapped.
     pub fn read_all(&self, canvases: &[&Canvas]) -> Result<Vec<Vec<u8>>, RenderError> {
-        target::read_all(&self.device, &|commands| self.submit(commands), canvases)
+        self.watched(|| target::read_all(&self.device, &|commands| self.submit(commands), canvases))
+    }
+
+    /// Run `work` and give what the GPU refused in it as an error. Nobody
+    /// would hear of it otherwise: wgpu hands it to the device's handler,
+    /// which ends the program or logs it, and an export would go on with a
+    /// broken picture.
+    pub(crate) fn watched<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, RenderError>,
+    ) -> Result<T, RenderError> {
+        let scopes = [
+            wgpu::ErrorFilter::Validation,
+            wgpu::ErrorFilter::OutOfMemory,
+            wgpu::ErrorFilter::Internal,
+        ]
+        .map(|filter| self.device.push_error_scope(filter));
+        let done = work();
+        let mut refused = None;
+        for scope in scopes.into_iter().rev() {
+            refused = pollster::block_on(scope.pop()).or(refused);
+        }
+        match refused {
+            Some(error) => Err(RenderError::Refused(error.to_string())),
+            None => done,
+        }
     }
 
     /// Hold the frame lock: one frame draws at a time.
@@ -1266,6 +1377,7 @@ fn scaled_mask(
     cutlass_effects::CanvasMasks {
         frame: scaled_frame(masks.frame, scale),
         masks: masks.masks.clone(),
+        aspect: masks.aspect,
     }
 }
 
@@ -1421,6 +1533,49 @@ mod tests {
             .unwrap();
         assert_eq!(renderer.read(&one).unwrap(), small);
         assert!(renderer.pool.created() > first);
+    }
+
+    /// A picture drawn in two places of a frame, one of them in a compound,
+    /// is uploaded once; another of the same size is not taken for it.
+    #[test]
+    fn a_picture_drawn_twice_in_a_frame_is_uploaded_once() {
+        let Some(renderer) = renderer() else { return };
+        let canvas = renderer.canvas(4, 4).unwrap();
+        let fill = |pixel: [u8; 4]| pixel.repeat(64 * 64);
+        let (red, blue) = (fill([255, 0, 0, 255]), fill([0, 0, 255, 255]));
+        fn picture(bytes: &[u8]) -> Layer<'_> {
+            let picture = Rgba {
+                width: 64,
+                height: 64,
+                bytes,
+            };
+            Layer::Rgba(picture, Placement::canvas(4, 4))
+        }
+        fn nested(bytes: &[u8]) -> Layer<'_> {
+            Layer::Nested {
+                layers: vec![picture(bytes)],
+                size: (4, 4),
+                placement: Placement::canvas(4, 4),
+                blur: None,
+            }
+        }
+        let drawn = |layers: &[Layer<'_>]| {
+            renderer.draw(&canvas, layers).unwrap();
+            (
+                renderer.texture_bytes(),
+                renderer.read(&canvas).unwrap()[..4].to_vec(),
+            )
+        };
+        let (same, top) = drawn(&[picture(&red), nested(&red)]);
+        assert_eq!(top, [255, 0, 0, 255]);
+        let (other, top) = drawn(&[picture(&red), nested(&blue)]);
+        assert_eq!(top, [0, 0, 255, 255]);
+        assert_eq!(other - same, 64 * 64 * 4);
+        // The next frame takes no picture for one of the last frame's.
+        let mut reused = red;
+        drawn(&[picture(&reused)]);
+        reused.copy_from_slice(&fill([0, 255, 0, 255]));
+        assert_eq!(drawn(&[picture(&reused)]).1, [0, 255, 0, 255]);
     }
 
     /// The working textures a frame used are counted, kept at that, and
