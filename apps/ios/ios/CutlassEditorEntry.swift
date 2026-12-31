@@ -62,16 +62,26 @@ public struct CutlassMediaPickerEntry: View {
     }
 }
 
+/// The saved project a ready video came from, so the host can remove it
+/// once the video is published.
+public struct CutlassDraft: Sendable {
+    fileprivate let path: String
+
+    public func delete() throws {
+        try deleteProject(root: Places.root, project: path)
+    }
+}
+
 @MainActor
 public struct CutlassProjectsEntry: View {
     private let onDismiss: () -> Void
-    private let onVideoReady: (URL) -> Void
+    private let onVideoReady: (URL, CutlassDraft) -> Void
     private let maxDurationUs: Int64?
     @State private var project: ProjectSummary?
     @State private var failure: String?
     @State private var isReady = false
 
-    public init(maxDurationUs: Int64? = nil, onDismiss: @escaping () -> Void, onVideoReady: @escaping (URL) -> Void) {
+    public init(maxDurationUs: Int64? = nil, onDismiss: @escaping () -> Void, onVideoReady: @escaping (URL, CutlassDraft) -> Void) {
         self.onDismiss = onDismiss
         self.onVideoReady = onVideoReady
         self.maxDurationUs = maxDurationUs
@@ -90,7 +100,11 @@ public struct CutlassProjectsEntry: View {
             } else if !isReady {
                 ProgressView()
             } else if let project {
-                EditorScreen(project: project, onVideoReady: onVideoReady, maxDurationUs: maxDurationUs) {
+                EditorScreen(
+                    project: project,
+                    onVideoReady: { onVideoReady($0, CutlassDraft(path: project.path)) },
+                    maxDurationUs: maxDurationUs
+                ) {
                     self.project = nil
                 }
             } else {
@@ -121,7 +135,7 @@ public struct CutlassEditorEntry: View {
     private let initialImages: [UIImage]
     private let initialMedia: CutlassMediaSelection?
     private let onDismiss: () -> Void
-    private let onVideoReady: (URL) -> Void
+    private let onVideoReady: (URL, CutlassDraft) -> Void
     private let maxDurationUs: Int64?
     @State private var project: ProjectSummary?
     @State private var failure: String?
@@ -131,7 +145,7 @@ public struct CutlassEditorEntry: View {
         initialImages: [UIImage],
         maxDurationUs: Int64? = nil,
         onDismiss: @escaping () -> Void,
-        onVideoReady: @escaping (URL) -> Void
+        onVideoReady: @escaping (URL, CutlassDraft) -> Void
     ) {
         self.initialImages = initialImages
         self.initialMedia = nil
@@ -144,7 +158,7 @@ public struct CutlassEditorEntry: View {
         initialMedia: CutlassMediaSelection,
         maxDurationUs: Int64? = nil,
         onDismiss: @escaping () -> Void,
-        onVideoReady: @escaping (URL) -> Void
+        onVideoReady: @escaping (URL, CutlassDraft) -> Void
     ) {
         self.initialImages = []
         self.initialMedia = initialMedia
@@ -164,7 +178,12 @@ public struct CutlassEditorEntry: View {
                     Button("Close", action: onDismiss)
                 }
             } else if let project {
-                EditorScreen(project: project, onVideoReady: onVideoReady, maxDurationUs: maxDurationUs, home: onDismiss)
+                EditorScreen(
+                    project: project,
+                    onVideoReady: { onVideoReady($0, CutlassDraft(path: project.path)) },
+                    maxDurationUs: maxDurationUs,
+                    home: onDismiss
+                )
             } else {
                 ProgressView()
             }
