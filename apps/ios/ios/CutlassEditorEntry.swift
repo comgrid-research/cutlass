@@ -67,6 +67,17 @@ public struct CutlassMediaPickerEntry: View {
 public struct CutlassDraft: Sendable {
     fileprivate let path: String
 
+    /// Lets the host remember the draft across launches.
+    public var id: String { path }
+
+    fileprivate init(path: String) {
+        self.path = path
+    }
+
+    public init(id: String) {
+        self.path = id
+    }
+
     public func delete() throws {
         try deleteProject(root: Places.root, project: path)
     }
